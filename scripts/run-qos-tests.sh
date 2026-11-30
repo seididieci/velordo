@@ -19,6 +19,9 @@ LOG="${QOS_LOG:-/tmp/qos-tests.log}"
 MON="${QOS_MON:-/tmp/velordo-qos-mon.sock}"
 TIMEOUT="${QOS_TIMEOUT:-240}"
 WALL_LIMIT="${QOS_WALL_LIMIT:-180}"
+# File del flusso: `/bg.bmp` e' 5,2 MB, `/font.ttf` 2,4 MB (il caso vero
+# dell'utente: molti byte, molte righe).
+FILE="${QOS_FILE:-/bg.bmp}"
 
 # HMP `sendkey`: i caratteri speciali hanno un nome (spazio/ret/slash/...), le
 # maiuscole vogliono `shift-`. Senza la mappa, `/` e `_` si perdono e la shell
@@ -148,10 +151,13 @@ wait_for '$ ' "$TIMEOUT"
 sleep 1
 
 # 1. Throughput: `hexdump /bg.bmp` in foreground sotto usershell.
-echo "[qos] avvio hexdump /bg.bmp (foreground, usershell)"
+echo "[qos] avvio hexdump $FILE (foreground, usershell)"
 PROMPTS="$(nprompt)"
 T0="$(date +%s%N)"
-send_text $'hexdump /bg.bmp\n'
+# `$(...)` mangia i newline finali: l'Invio si aggiunge **fuori** (senza,
+# il comando resta digitato e mai eseguito — misurato: 200 s di niente).
+CMD="hexdump $FILE"
+send_text "$CMD"$'\n'
 # Mentre il flusso scorre, il terminale **disegna**: screendump a distanza
 # devono differire (un frame fermo = schermo congelato durante il bulk). Tre
 # dump e il **miglior** confronto: una cattura puo' cadere a cavallo di un
@@ -160,18 +166,25 @@ SHOT1="${QOS_SHOT:-/tmp/qos-shot1.ppm}"
 SHOT2="${SHOT1%.ppm}-2.ppm"
 SHOT3="${SHOT1%.ppm}-3.ppm"
 rm -f "$SHOT1" "$SHOT2" "$SHOT3"
-sleep 6
-send_mon "screendump $SHOT1"; sleep 1
-sleep 6
-send_mon "screendump $SHOT2"; sleep 1
-sleep 6
-send_mon "screendump $SHOT3"; sleep 1
 # Il completamento si osserva dal **prompt che torna**: l'echo dei digitati non
-# entra nel mirror, quindi un `$ ` in piu' e' il comando finito.
-if ! wait_prompt "$PROMPTS" "$WALL_LIMIT"; then
-    echo "[qos] FAIL: hexdump non e' terminato in ${WALL_LIMIT} s" >&2
-    exit 1
-fi
+# entra nel mirror, quindi un `$ ` in piu' e' il comando finito. Il tempo si
+# ferma **appena** torna: i dump si fanno mentre si aspetta (dormire e poi
+# controllare aggiungerebbe le attese alla misura — pagato: 21 s di `sleep`
+# dentro il tempo di `font.ttf`, che ne dura 9).
+SHOTS=("$SHOT1" "$SHOT2" "$SHOT3")
+NEXT_SHOT=0
+START_LOOP=$SECONDS
+while [ "$(nprompt)" -le "$PROMPTS" ]; do
+    if [ $((SECONDS - START_LOOP)) -ge "$WALL_LIMIT" ]; then
+        echo "[qos] FAIL: hexdump non e' terminato in ${WALL_LIMIT} s" >&2
+        exit 1
+    fi
+    if [ "$NEXT_SHOT" -lt 3 ] && [ "$(nprompt)" -le "$PROMPTS" ]; then
+        send_mon "screendump ${SHOTS[$NEXT_SHOT]}"
+        NEXT_SHOT=$((NEXT_SHOT + 1))
+    fi
+    sleep 1
+done
 T1="$(date +%s%N)"
 WALL_MS=$(( (T1 - T0) / 1000000 ))
 echo "[qos] hexdump completato in ${WALL_MS} ms"
@@ -212,7 +225,7 @@ echo "[qos] frame durante il flusso: ${MOVED:-?} pixel cambiati fra due dump"
 
 # Prova che il file e' stato aperto (un errore di open sarebbe 'cannot open').
 if grep -aqF 'cannot open' "$LOG"; then
-    echo "[qos] FAIL: hexdump non ha aperto /bg.bmp" >&2
+    echo "[qos] FAIL: hexdump non ha aperto $FILE" >&2
     exit 1
 fi
 
@@ -290,11 +303,37 @@ else
     if [ -n "$GAP" ] && [ "$GAP" -ge 6 ] 2>/dev/null && [ "$GAP" -le 20 ] 2>/dev/null; then ok=1; else ok=0; fi
     check "duty cycle gap in [6,20] tick (gap=$GAP)" "$ok"
 
-    # Check 3b: il disegno resta ~1/4 dei cicli (duty cycle `FRAME_COST_DUTY`).
-    # Misura indipendente dall'hardware: il flusso spende nel **modello**, non
-    # nel render. Prima del QoS il render era a un frame per write (~100%).
-    if [ "${SHARE:-100}" -le 40 ] 2>/dev/null; then ok=1; else ok=0; fi
-    check "render <= 40% dei cicli del flusso (${SHARE}%)" "$ok"
+    # Check 3b: il **duty cycle** e' rispettato. I frame si contano nelle
+    # statistiche (ogni 64 flush) e il tempo passa dai timestamp del log: fra
+    # due righe di stats devono essere trascorsi almeno `64 x gap` tick.
+    # E' la proprieta' vera di ADR-0101 ed e' indipendente dall'hardware
+    # (la quota di disegno sui **cicli** dipende da quanto costa il modello:
+    # si stampa, non si asserisce).
+    DUTY="$(python3 - "$LOG" <<'PY2'
+import re, sys
+lines = []
+try:
+    for line in open(sys.argv[1], "r", errors="replace"):
+        if "[console] stats:" in line:
+            t = re.match(r"\[(\d+(?:\.\d+)?)\]", line.strip())
+            r = re.search(r"renders=(\d+)", line)
+            g = re.search(r"gap=(\d+)", line)
+            if t and r and g:
+                lines.append((float(t.group(1)), int(r.group(1)), int(g.group(1))))
+except OSError:
+    print("-1")
+    raise SystemExit
+if len(lines) < 2:
+    print("-1")
+    raise SystemExit
+(t0, r0, gap), (t1, r1, _) = lines[-2], lines[-1]
+frames = r1 - r0
+slack = (t1 - t0) * 100.0 - (frames - 1) * gap   # tick di margine
+print(1 if frames > 0 and slack >= 0 else 0)
+PY2
+)"
+    if [ "$DUTY" = "1" ]; then ok=1; else ok=0; fi
+    check "duty cycle rispettato (fra due stats: >= renders x gap tick)" "$ok"
 fi
 
 # Check 4: round-trip echo dopo il bulk (misurato dall'invio dell'Enter).

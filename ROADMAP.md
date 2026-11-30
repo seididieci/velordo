@@ -11,7 +11,7 @@ ricompilare se stesso. Ordina le priorita' (storage veloce prima, servizi
 fuori dal kernel poi, personalita' per software reale dopo) senza pianificare
 nulla da solo.
 
-## Stato (completate 1-57 + E0 + E1 + E2 + N8 + D8a + D8b + D8c1 + D8c2 + D8d + D8e + D8f + S3.3c + S3.3d + S3.4 + Q1)
+## Stato (completate 1-57 + E0 + E1 + E2 + N8 + D8a + D8b + D8c1 + D8c2 + D8d + D8e + D8f + S3.3c + S3.3d + S3.4 + Q1 + Q2a)
 
 Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` +
 `[posixtests] PASS 4/4` + `[identistest] PASS 12/12` + `[usertests] PASS 72/72` +
@@ -207,6 +207,37 @@ Voci con scope e vittoria dichiarati (non date).
       schermo che **avanza** durante il flusso, gate 6 righe + 33/33 e
       TUI/monitor/desktop invariati. Prova: `scripts/run-qos-tests.sh` (fuori
       dal gate). Prossima leva dichiarata: il **modello** (77% dei cicli).
+
+- [x] **Q2a — scroll O(1) della griglia** (ADR-0102, completata 2026-11-30):
+      il modello spendeva il 56% di un `hexdump` a **spostare la griglia**:
+      `cells: Vec<Cell>` piatta + `copy_within(cols.., 0)` = 71,7 KB per riga
+      scorsa (misurato: **491 550 cicli TSC per riga**, 109 µs; `font.ttf` =
+      142 927 righe = 15,6 s su 27,9). Ora una `Vec` per riga in ordine
+      **logico** (`lines[r]`, indice fisico = logico) e lo scroll **ruota i
+      puntatori** (35 header): la riga uscita va nello scrollback **per move**,
+      in fondo entra un buffer **riciclato** e azzerato (`Cell::default()`,
+      `RECYCLE_MAX` 2, svuotato al resize) → zero allocazioni a regime. Le
+      toppe ruotano con la riga (prese prima della rotazione) e gli iteratori
+      piatti (`non_empty`, `text_crc_last`) restano in ordine logico. Vittoria
+      misurata A/B: `hexdump /font.ttf` **27,9 s → 7,9 s** (3,5x), `bg.bmp`
+      **57,9 s → 16,9 s** (3,4x), `cyc/scroll` **491 550 → 23 679** (21x),
+      console dall'~86% al ~30% di CPU. Gate, TUI, monitor, desktop e 251 unit
+      test invariati. Nuovo collo misurato con una prova divisa: FS 0,6 s,
+      **client** (formattazione) 2,9 s, terminale ~5 s su 7,9 s.
+
+- [ ] **Q2b — disegno del glifo** (prossima leva dichiarata, ADR-0101 §"il
+      prossimo collo di bottiglia"): `blend()` fa tre divisioni intere per
+      pixel d'inchiostro e `glyph_pixels` fa `get`+`blend`+`put` per ognuno
+      (~350 000 pixel per frame, ~55 M cicli). Fast path `cov == 255` (put
+      diretto), `blend` con moltiplicazioni, cache della bitmap d'inchiostro
+      per `(cp, fg)` (un hexdump ha ~17 glifi e un colore: diventa un blit).
+      Vittoria attesa: `cyc/render` 55 M → ~15 M, cioè ~2 s su `font.ttf` e
+      ~4 s su `bg.bmp`; da rimisurare con `run-qos-tests.sh` (`cyc/render`).
+
+- [ ] **Q2c — formattazione nel client**: `hexdump` costruisce 8,8 MB di testo
+      con un `push` per nibble (misurato: 2,9 s su 7,9 s di `font.ttf`, di cui
+      0,6 s di FS). Tabella nibble→2 char, buffer riusato, blocchi piu' grandi
+      (oggi `SESS_WRITE` = 2 KiB: la mailbox e' una pagina, `MAX_CHUNK`).
 
 - [ ] **Storico della shell scorrevole (`Shift+PgUp`)** (disegno in ADR-0101
       appendice, non implementato): `view: usize` in `term::Grid` (offset in

@@ -5557,3 +5557,71 @@ assoluto, `SESS_SCROLL` 0xB8 dal DE, cursore solo a `view == 0`) e messo in
 `run-tui-tests.sh` PASS, `run-monitor-tests.sh` PASS (13 check),
 `run-desktop-tests.sh` PASS, e il nuovo `scripts/run-qos-tests.sh` PASS (7
 check, fuori dal gate: dipende da timing e CPU).
+
+## Q2a — Scroll O(1) della griglia (ADR-0102)
+
+**Il numero che ha aperto la fase.** Dopo ADR-0101 il tempo non era piu' nel
+disegno ma nel **modello**, e la voce grossa era lo scroll: misurato con un
+contatore nuovo (`cyc/scroll`) su `hexdump /font.ttf` (2,38 MB, 149 040 righe),
+**491 550 cicli TSC per riga** (109 µs), cioè **15,6 s su 27,9** (56%). Con
+`bg.bmp` (5,2 MB) erano ~35 s su 57,9. La causa era la rappresentazione:
+`cells: Vec<Cell>` piatta e `copy_within(cols.., 0)` a ogni riga scorsa —
+**71,7 KB di memmove** (35 righe × 128 celle × 16 B) piu' una `to_vec()` da 2 KB:
+O(rows × cols) per riga, cioè quadratico nel volume di output a schermo fisso.
+
+**La decisione.** Una `Vec<Cell>` per riga in ordine **logico** (`lines[r]`,
+indice fisico = logico) e lo scroll che **ruota i puntatori**:
+
+- `lines.rotate_left(1)`: 35 `Vec` header (840 B) invece di 71,7 KB di celle;
+- la riga uscita va nello scrollback **per move** (era già un `Vec`), e in fondo
+  entra un buffer **riciclato** dal pool (`recycle`, tetto 2) e riempito con
+  `Cell::default()` → **zero allocazioni** a regime;
+- le toppe ruotano con la riga (prese **prima** della rotazione);
+- `non_empty`/`text_crc_last` usano `iter().flatten()`: l'ordine logico è
+  l'ordine di iterazione, quindi il CRC del testo non cambia (è ciò che ha
+  permesso di verificare il refactor con `t64` e i test di D4).
+
+Scartate: `Vec<Cell>` piatta + offset `top` (2 operazioni in più **per
+accesso** — 22 M accessi contro ~150× meno scroll — e la classe di bug "la riga
+r sta a r*cols", invisibile al compilatore) e `VecDeque` di righe (azzera anche
+gli 840 B ma mette `head+i` in ogni accesso).
+
+**Trappole (pagate).**
+
+1. **Il test misurava i propri `sleep`.** Il QoS dormiva 6+1 s per tre
+   screendump *dentro* la finestra cronometrata: `font.ttf` risultava 21,9 s
+   quando ne durava 8,7. Ora i dump si fanno **mentre** si aspetta il prompt e
+   il cronometro si ferma al primo prompt. (Le misure "prima" restano valide
+   solo perché il dump era più lungo delle attese — le altre no: lezione
+   generale, un test che cronometra non può dormire.)
+2. **`$(...)` mangia i newline finali**: `send_text "$(printf 'hexdump %s\n' $FILE)"`
+   digitava il comando **senza Invio** e il test aspettò 200 s un comando mai
+   eseguito. L'`\n` va aggiunto fuori dalla sostituzione.
+3. **`Cell::default()`, non zeri**: `width = 0` significa "continuazione", una
+   riga nuova azzerata così non verrebbe disegnata (mezzo glifo sul fondo).
+   C'è un test dedicato (`la_riga_nuova_e_una_cella_valida`).
+4. **Pool e `resize`**: i buffer riciclati hanno la larghezza vecchia, il pool
+   si svuota nel ridimensionamento.
+5. **La verifica del duty cycle non è una quota di cicli.** "render ≤ 40% dei
+   cicli" era calibrata sul modello di prima: ora che il modello è 3× più
+   economico la quota sui cicli sale (~33%) **senza** violare il duty cycle.
+   L'invariante giusta è temporale: fra due righe di statistiche (64 flush)
+   devono passare almeno `64 × gap` tick — indipendente dall'hardware e da
+   quanto costa il modello. Il test è stato riscritto così.
+
+**I numeri, dopo** (A/B, TCG, `FB_WINDOW=1`): `font.ttf` **27,9 → 7,9 s**
+(3,5×), `bg.bmp` **57,9 → 16,9 s** (3,4×), `cyc/scroll` **491 550 → 23 679**
+(21×, 109 → 6,7 µs), console dall'~86% al **~30%** di CPU durante il flusso.
+Memoria invariata (36 righe separate + pool ≤ 2 buffer).
+
+**Dove si è spostato il collo** (prova divisa, `font.ttf`): `wc -c` (solo FS)
+0,6 s; `hexdump > /dev/null` (formattazione del client) 2,9 s; `hexdump` intero
+7,9 s. Il terminale costa ~5 s per 8,8 MB (~1,8 MB/s). Le prossime leve sono
+dichiarate in `ROADMAP.md`: **Q2b** (disegno del glifo: `blend` con tre
+divisioni per pixel e cache dell'inchiostro per `(cp, fg)`) e **Q2c**
+(formattazione nel client).
+
+**Verifica**: unit 251/251 (+3 test nuovi), gate `[gate] PASS` (6 righe + shell
+33/33), `run-tui-tests.sh` PASS, `run-monitor-tests.sh` PASS (13 check),
+`run-desktop-tests.sh` PASS, `run-qos-tests.sh` PASS su `bg.bmp` **e**
+`font.ttf` (7 check, con il duty cycle verificato sui timestamp).

@@ -339,6 +339,11 @@ struct Term {
     /// QoS (ADR-0101): cicli spesi nel **modello** (decode + celle) dei feed.
     /// Confrontato con `cyc/render` dice quale dei due lati limita il flusso.
     stat_cyc_model: u64,
+    /// QoS2 (ADR-0102): cicli spesi nello scroll del modello e quante righe
+    /// sono scorse. Con la griglia a righe il costo per riga deve essere
+    /// **costante** (non O(rows)).
+    stat_cyc_scroll: u64,
+    stat_scrolls: u64,
 }
 
 impl Term {
@@ -1104,7 +1109,7 @@ impl Term {
         self.stat_cyc_flush += civis::rdtsc() - t0;
         if self.stat_flushes % 64 == 0 {
             civis::println!(
-                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} coalesced={} gap={}",
+                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} cyc/scroll={} scrolls={} coalesced={} gap={}",
                 self.stat_renders,
                 self.stat_cells,
                 self.stat_flushes,
@@ -1112,6 +1117,8 @@ impl Term {
                 self.stat_cyc_render / self.stat_renders.max(1),
                 self.stat_cyc_flush / self.stat_flushes.max(1),
                 self.stat_cyc_model / self.stat_renders.max(1),
+                self.stat_cyc_scroll / self.stat_scrolls.max(1),
+                self.stat_scrolls,
                 self.stat_coalesced,
                 self.frame.gap()
             );
@@ -1141,7 +1148,7 @@ impl Term {
         self.stat_cyc_flush += civis::rdtsc() - t0;
         if self.stat_flushes % 64 == 0 {
             civis::println!(
-                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} coalesced={} gap={}",
+                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} cyc/scroll={} scrolls={} coalesced={} gap={}",
                 self.stat_renders,
                 self.stat_cells,
                 self.stat_flushes,
@@ -1149,6 +1156,8 @@ impl Term {
                 self.stat_cyc_render / self.stat_renders.max(1),
                 self.stat_cyc_flush / self.stat_flushes.max(1),
                 self.stat_cyc_model / self.stat_renders.max(1),
+                self.stat_cyc_scroll / self.stat_scrolls.max(1),
+                self.stat_scrolls,
                 self.stat_coalesced,
                 self.frame.gap()
             );
@@ -1453,9 +1462,15 @@ impl Term {
             && self.comp.wallpaper().is_some()
             && matches!(self.surface, Surface::Pixel(_));
         if !can_shift {
+            // QoS2 (ADR-0102): lo scroll del modello e' il costo nascosto di un
+            // flusso — millisecondi per riga se sposta la griglia. Misurato qui
+            // (il `Grid` e' puro: niente orologio la' dentro).
+            let t0 = civis::rdtsc();
             if let Some(s) = self.sessions.get_mut(idx) {
                 s.grid.scroll_up();
             }
+            self.stat_cyc_scroll += civis::rdtsc() - t0;
+            self.stat_scrolls += 1;
             return;
         }
         // I6: prima si disegna il pendente (i pixel del testo appena scritto
@@ -2248,6 +2263,7 @@ fn real_main(_sp: u64) -> ! {
         // T0: statistica (ADR-0066).
         stat_renders: 0, stat_cells: 0, stat_flushes: 0,
         stat_bytes: 0, stat_cyc_render: 0, stat_cyc_flush: 0, stat_cyc_model: 0,
+        stat_cyc_scroll: 0, stat_scrolls: 0,
     };
 
     // Lo sfondo e' un layer: caricato PRIMA del banner, altrimenti il testo

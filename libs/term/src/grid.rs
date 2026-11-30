@@ -28,6 +28,11 @@ use alloc::vec::Vec;
 /// N sessioni del DE (D8c1) non devono costare 1000 righe l'una.
 pub const SCROLLBACK_MAX: usize = 1000;
 
+/// Righe tenute nel **pool** di buffer (`Grid::recycle`): una riga che esce
+/// dallo scrollback torna riusabile. Due bastano — si consuma una riga per
+/// scroll e se ne libera una per eviction.
+const RECYCLE_MAX: usize = 2;
+
 /// Colori truecolor predefiniti (RGBA packed, `0xRRGGBBAA`, alpha opaco).
 ///
 /// Gli slot 0–15 sono la palette ANSI convenzionale: molti programmi li
@@ -214,7 +219,18 @@ struct Row {
 pub struct Grid {
     cols: usize,
     rows: usize,
-    cells: Vec<Cell>,
+    /// Le righe in **ordine logico**, una `Vec` per riga (`lines[r]` = riga r).
+    ///
+    /// Prima era una `Vec<Cell>` piatta e ogni scroll faceva
+    /// `copy_within(cols.., 0)`: una riga che scorreva costava
+    /// `(rows-1) * cols * 16` byte — 71 KB a 128x36. Misurato su
+    /// `hexdump /font.ttf`: **491 000 cicli TSC per riga** (109 µs), cioe' il
+    /// 56% del tempo di un flusso (ADR-0102). Con una riga per `Vec` lo scroll
+    /// ruota **i puntatori** delle righe (35 header) e non tocca le celle.
+    lines: Vec<Vec<Cell>>,
+    /// Buffer di riga da riusare: la riga che esce dallo scrollback torna qui
+    /// (`RECYCLE_MAX`), cosi' un flusso non alloca una riga per riga.
+    recycle: Vec<Vec<Cell>>,
     /// Le righe uscite dal basso della griglia (dalla piu' vecchia).
     /// `VecDeque`: `pop_front` e' O(1) — con `Vec::remove(0)` ogni scroll
     /// spostava fino a 1000 righe (un `hexdump` da 5 MB = ~650 GB di
@@ -247,14 +263,15 @@ impl Grid {
     pub fn new_with_scrollback(cols: usize, rows: usize, scrollback_max: usize) -> Self {
         let cols = cols.max(1);
         let rows = rows.max(1);
-        let mut cells = Vec::with_capacity(cols * rows);
-        for _ in 0..(cols * rows) {
-            cells.push(Cell::default());
+        let mut lines: Vec<Vec<Cell>> = Vec::with_capacity(rows);
+        for _ in 0..rows {
+            lines.push(alloc::vec![Cell::default(); cols]);
         }
         Grid {
             cols,
             rows,
-            cells,
+            lines,
+            recycle: Vec::new(),
             scrollback: VecDeque::new(),
             scrollback_max: scrollback_max.max(1),
             cursor: (0, 0),
@@ -280,7 +297,7 @@ impl Grid {
         if col >= self.cols || row >= self.rows {
             return Cell::default();
         }
-        self.cells[row * self.cols + col]
+        self.lines[row][col]
     }
 
     /// Scrive un codepoint nella cella (col,row) con colori truecolor e segna
@@ -320,9 +337,9 @@ impl Grid {
             bg,
             width: width as u8,
         };
-        let idx = row * self.cols + col;
-        if self.cells[idx] != lead {
-            self.cells[idx] = lead;
+        let line = &mut self.lines[row];
+        if line[col] != lead {
+            line[col] = lead;
             self.dirty.mark(col, row);
         }
         for k in 1..width {
@@ -332,9 +349,8 @@ impl Grid {
                 bg,
                 width: 0,
             };
-            let i = row * self.cols + col + k;
-            if self.cells[i] != cont {
-                self.cells[i] = cont;
+            if line[col + k] != cont {
+                line[col + k] = cont;
                 self.dirty.mark(col + k, row);
             }
         }
@@ -348,19 +364,19 @@ impl Grid {
         if col >= self.cols || row >= self.rows {
             return (col, 0);
         }
-        let idx = row * self.cols + col;
-        let w = self.cells[idx].width;
+        let line = &self.lines[row];
+        let w = line[col].width;
         if w >= 1 {
             return (col, w as usize);
         }
         // Continuazione: risali alle continuazioni precedenti, la testa e'
         // la cella prima della prima continuazione.
         let mut first = col;
-        while first > 0 && self.cells[row * self.cols + first - 1].width == 0 {
+        while first > 0 && line[first - 1].width == 0 {
             first -= 1;
         }
         let start = first.saturating_sub(1);
-        let lead_w = self.cells[row * self.cols + start].width.max(1) as usize;
+        let lead_w = line[start].width.max(1) as usize;
         (start, lead_w)
     }
 
@@ -383,11 +399,11 @@ impl Grid {
     /// Pulisce uno span (testa compresa) riportandolo a celle vuote, ognuna
     /// con i propri colori.
     fn clear_span(&mut self, start: usize, len: usize, row: usize) {
+        let line = &mut self.lines[row];
         for c in start..(start + len).min(self.cols) {
-            let idx = row * self.cols + c;
-            let old = self.cells[idx];
+            let old = line[c];
             if old.cp != b' ' as u32 || old.width != 1 {
-                self.cells[idx] = Cell {
+                line[c] = Cell {
                     cp: b' ' as u32,
                     fg: old.fg,
                     bg: old.bg,
@@ -418,8 +434,10 @@ impl Grid {
 
     /// Pulisce tutta la griglia (azzera le celle, cursore a casa).
     pub fn clear(&mut self) {
-        for c in self.cells.iter_mut() {
-            *c = Cell::default();
+        for line in self.lines.iter_mut() {
+            for c in line.iter_mut() {
+                *c = Cell::default();
+            }
         }
         self.segments.clear();
         self.patch_bytes = 0;
@@ -465,17 +483,36 @@ impl Grid {
         }
     }
 
-    /// Il corpo dello scroll: scrollback + `copy_within` + azzeramento
-    /// dell'ultima riga. Non tocca il dirty (lo decide il chiamante).
+    /// Il corpo dello scroll. Non tocca il dirty (lo decide il chiamante).
+    ///
+    /// ADR-0102: **O(1) nelle celle**. La riga che esce viene *mossa* (la sua
+    /// `Vec` e' gia' la riga) nello scrollback, le altre salgono ruotando i
+    /// **puntatori** di riga (`rotate_left(1)`: 35 `Vec` header) e in fondo
+    /// entra un buffer **riciclato** e azzerato. Niente `copy_within` delle
+    /// celle (era `(rows-1)*cols*16` byte per riga) e niente allocazione a
+    /// regime (il buffer della riga evitta dallo scrollback torna nel pool).
     fn scroll_cells(&mut self) {
         if self.rows == 0 {
             return;
         }
-        let first: Vec<Cell> = self.cells[..self.cols].to_vec();
-        let first_segments = self.take_row_segments(0);
+        // Le toppe della riga che esce, prese **prima** della rotazione.
+        let exited_segments = self.take_row_segments(0);
+        self.lines.rotate_left(1);
+        // La nuova ultima riga: buffer riciclato (azzerato) o nuovo.
+        let mut recycled = match self.recycle.pop() {
+            Some(mut v) => {
+                v.resize(self.cols, Cell::default());
+                v
+            }
+            None => alloc::vec![Cell::default(); self.cols],
+        };
+        for c in recycled.iter_mut() {
+            *c = Cell::default();
+        }
+        let exited = core::mem::replace(&mut self.lines[self.rows - 1], recycled);
         self.scrollback.push_back(Row {
-            cells: first,
-            segments: first_segments,
+            cells: exited,
+            segments: exited_segments,
         });
         if self.scrollback.len() > self.scrollback_max {
             if let Some(old) = self.scrollback.pop_front() {
@@ -484,9 +521,13 @@ impl Grid {
                 self.patch_bytes = self
                     .patch_bytes
                     .saturating_sub(old.segments.iter().map(|g| g.bytes()).sum::<usize>());
+                // Il suo buffer torna nel pool (mai piu' di due: si consuma
+                // una riga per volta).
+                if self.recycle.len() < RECYCLE_MAX {
+                    self.recycle.push(old.cells);
+                }
             }
         }
-        self.cells.copy_within(self.cols.., 0);
         // Le toppe seguono la riga: quella uscita e' gia' nello scrollback,
         // le altre salgono di una posizione e l'ultima riga resta senza.
         if self.segments.len() == self.rows {
@@ -494,10 +535,6 @@ impl Grid {
             if let Some(last) = self.segments.last_mut() {
                 last.clear();
             }
-        }
-        let last = self.rows - 1;
-        for col in 0..self.cols {
-            self.cells[last * self.cols + col] = Cell::default();
         }
     }
 
@@ -611,7 +648,7 @@ impl Grid {
 
     /// Numero di celle non vuote (il contenuto del terminale).
     pub fn non_empty(&self) -> usize {
-        self.cells.iter().filter(|c| !c.is_blank()).count()
+        self.lines.iter().flatten().filter(|c| !c.is_blank()).count()
     }
 
     /// CRC32 del testo (solo i codepoint, nell'ordine): serve da prova
@@ -638,7 +675,7 @@ impl Grid {
         };
         let mut crc = 0xFFFF_FFFFu32;
         let mut skipped = 0usize;
-        for c in self.cells.iter() {
+        for c in self.lines.iter().flatten() {
             if c.is_blank() {
                 continue;
             }
@@ -700,7 +737,7 @@ impl Grid {
         }
         let mut old_segments = core::mem::take(&mut self.segments);
         for r in 0..self.rows {
-            let cells = trim_row(&self.cells[r * self.cols..(r + 1) * self.cols]);
+            let cells = trim_row(&self.lines[r]);
             let segs = if r < old_segments.len() {
                 core::mem::take(&mut old_segments[r])
             } else {
@@ -794,14 +831,17 @@ impl Grid {
             .saturating_sub(cursor_row)
             .max(min_start)
             .min(max_start);
-        let mut cells = alloc::vec![Cell::default(); new_cols * new_rows];
+        let mut lines: Vec<Vec<Cell>> = Vec::with_capacity(new_rows);
+        for _ in 0..new_rows {
+            lines.push(alloc::vec![Cell::default(); new_cols]);
+        }
         let mut segments: Vec<Vec<Segment>> = alloc::vec![Vec::new(); new_rows];
         let mut kept_bytes = 0usize;
         for (dst_row, src) in flat[start..].iter().enumerate() {
             if dst_row >= new_rows {
                 break;
             }
-            let base = dst_row * new_cols;
+            let dst = &mut lines[dst_row];
             let mut c = 0;
             while c < src.len() && c < new_cols {
                 let cell = src[c];
@@ -816,11 +856,11 @@ impl Grid {
                     // Il glifo largo non entra nella nuova larghezza: resta
                     // la sola testa (una griglia da 1 colonna non puo'
                     // mostrare icone da 2).
-                    cells[base + c] = Cell { width: 1, ..cell };
+                    dst[c] = Cell { width: 1, ..cell };
                 } else {
                     for k in 0..span {
                         if c + k < src.len() {
-                            cells[base + c + k] = src[c + k];
+                            dst[c + k] = src[c + k];
                         }
                     }
                 }
@@ -840,7 +880,9 @@ impl Grid {
 
         self.cols = new_cols;
         self.rows = new_rows;
-        self.cells = cells;
+        self.lines = lines;
+        // I buffer del pool hanno la **vecchia** larghezza: via.
+        self.recycle.clear();
         self.segments = segments;
         self.patch_bytes = kept_bytes;
         // Il contenuto ora e' nella griglia: lo scrollback si svuota (le righe
@@ -1295,5 +1337,71 @@ mod tests {
         // Ripetere quella a destra non tocca quella a sinistra.
         assert!(g.put_segment(0, seg(5, 2, 8)));
         assert_eq!((g.segments_at(0).len(), g.patch_bytes()), (2, 40));
+    }
+
+    // ── Scroll O(1) (Q2a, ADR-0102) ──────────────────────────────────
+
+    /// Lo scroll **ruota i buffer** delle righe: nessuna cella viene copiata.
+    /// E' la prova strutturale che il costo per riga non e' piu'
+    /// `(rows-1)*cols*16` byte (era il 56% di un `hexdump`, misurato).
+    #[test]
+    fn scroll_ruota_i_buffer_non_copia_le_celle() {
+        let mut g = Grid::new(4, 3);
+        g.put(0, 0, 'a' as u32, 0xF0F0F0FF, 0x00000000);
+        g.put(0, 1, 'b' as u32, 0xF0F0F0FF, 0x00000000);
+        let (p0, p1, p2) = (
+            g.lines[0].as_ptr(),
+            g.lines[1].as_ptr(),
+            g.lines[2].as_ptr(),
+        );
+        g.scroll_up();
+        // Le righe 1 e 2 di prima sono la 0 e la 1 di adesso: **stesso buffer**.
+        assert_eq!(g.lines[0].as_ptr(), p1, "la riga 1 e' salita senza copia");
+        assert_eq!(g.lines[1].as_ptr(), p2, "la riga 2 e' salita senza copia");
+        // La riga uscita e' **mossa** nello scrollback (stesso buffer, testo suo).
+        let last = g.scrollback.back().expect("la riga uscita e' in cronologia");
+        assert_eq!(last.cells.as_ptr(), p0, "lo scrollback riceve il buffer");
+        assert_eq!(last.cells[0].cp, 'a' as u32);
+        // La nuova ultima riga e' nuova e **vuota ma valida** (`width = 1`:
+        // con `width = 0` sarebbe una continuazione e il renderer non la
+        // disegnerebbe).
+        assert_ne!(g.lines[2].as_ptr(), p0);
+        let c = g.cell(0, 2);
+        assert!(c.is_blank());
+        assert_eq!(c.width, 1, "width 0 = continuazione (mezzo glifo)");
+        assert_eq!(g.lines.len(), 3, "invariante: una riga per riga");
+    }
+
+    /// Tante righe con scrollback corto: il pool ricicla i buffer (tetto
+    /// `RECYCLE_MAX`) e le righe restano tutte della larghezza giusta.
+    #[test]
+    fn il_pool_ricicla_i_buffer_dello_scrollback() {
+        let mut g = Grid::new_with_scrollback(3, 2, 2);
+        for i in 0..20u32 {
+            g.put(0, 0, b'A' as u32 + (i % 26), 0xF0F0F0FF, 0);
+            g.scroll_up();
+        }
+        assert!(g.recycle.len() <= RECYCLE_MAX, "il pool non cresce");
+        assert_eq!(g.scrollback.len(), 2, "tetto della cronologia rispettato");
+        assert_eq!(g.lines.len(), 2, "invariante: una riga per riga");
+        for line in g.lines.iter().chain(g.scrollback.iter().map(|r| &r.cells)) {
+            assert_eq!(line.len(), 3, "ogni riga ha la larghezza della griglia");
+        }
+    }
+
+    /// La cronologia resta **in ordine** attraverso rotazioni e ricicli.
+    #[test]
+    fn scrollback_in_ordine_con_righe_riciclate() {
+        let mut g = Grid::new_with_scrollback(2, 2, 3);
+        for i in 0..6u32 {
+            g.put(0, 0, b'A' as u32 + i, 0xF0F0F0FF, 0);
+            g.scroll_up();
+        }
+        let labels: Vec<u32> = g.scrollback.iter().map(|r| r.cells[0].cp).collect();
+        assert_eq!(
+            labels,
+            vec!['D' as u32, 'E' as u32, 'F' as u32],
+            "le tre righe piu' recenti, nell'ordine giusto"
+        );
     }
 }

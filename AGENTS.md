@@ -661,9 +661,31 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   QEMU vuole i nomi (`spc`/`ret`/`slash`/`dot`/`shift-minus`/`semicolon`,
   `shift-<c>` per le maiuscole) o il test digita **un altro comando**; il
   prompt `$ ` esiste gia' nel log di boot (conta i prompt, non cercarli).
-  Prova: `scripts/run-qos-tests.sh` (fuori dal gate, 7 check). Prossima leva:
-  il **modello** (77% dei cicli); lo **storico scorrevole** (`Shift+PgUp`) e'
+  Prova: `scripts/run-qos-tests.sh` (fuori dal gate, 7 check); la quota di
+  disegno sui cicli si **stampa** (dipende dal costo del modello), l'invariante
+  asserita e' il **duty cycle** (fra due stats, 64 flush, devono passare
+  almeno `64 x gap` tick). Lo **storico scorrevole** (`Shift+PgUp`) e'
   disegnato in appendice all'ADR e pianificato in `ROADMAP.md`.
+- **Scroll O(1) della griglia (Q2a, ADR-0102)**: il modello spendeva il 56% di
+  un `hexdump` a spostare la griglia (`cells: Vec<Cell>` piatta +
+  `copy_within(cols.., 0)` = **71,7 KB per riga** scorsa; misurato 491 550
+  cicli TSC/riga). Ora `lines: Vec<Vec<Cell>>` in ordine **logico** (indice
+  fisico = logico) e lo scroll **ruota i puntatori** (35 header): la riga
+  uscita va nello scrollback **per move**, in fondo entra un buffer
+  **riciclato** e riempito con `Cell::default()` (`recycle`, `RECYCLE_MAX` 2,
+  svuotato al `resize`) → zero allocazioni a regime. Le toppe ruotano con la
+  riga (prese **prima** della rotazione); `non_empty`/`text_crc_last` usano
+  `iter().flatten()` (ordine logico = iterazione, il CRC non cambia).
+  **Numeri A/B**: `hexdump /font.ttf` **27,9 → 7,9 s** (3,5x), `bg.bmp`
+  **57,9 → 16,9 s** (3,4x), `cyc/scroll` **491 550 → 23 679** (21x), console
+  dall'~86% al ~30%. Nuovo collo misurato (prova divisa): FS 0,6 s, **client**
+  2,9 s, terminale ~5 s su 7,9 s → prossime leve Q2b (glifo) e Q2c (client).
+  **Trappole**: un test che cronometra non puo' dormire (i 6+1 s degli
+  screendump finivano nel tempo di `font.ttf`: 21,9 s invece di 8,7); `$(...)`
+  mangia i newline finali (comando digitato senza Invio: 200 s di niente);
+  `Cell::default()` e non zeri (`width = 0` = continuazione, riga mai
+  disegnata); il pool va svuotato al `resize` (larghezza vecchia). Prova:
+  `scripts/run-qos-tests.sh` (`QOS_FILE=/font.ttf`).
 - **Stato e futuro**: `ROADMAP.md` (sorgente unica: tabella completate 1-57, Pianificate, Parcheggiate).
 - **Storia dettagliata**: `docs/src/14-cronologia-fasi.md` (log per fase: decisioni, bug trovati, lezioni, validazioni).
 - **Personalità POSIX separata (Fase 58, ADR-0041, chiusa)**: meccanismo
@@ -1109,7 +1131,7 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
 ./scripts/run-qos-tests.sh
 
 # Unit test host dei crate condivisi (FUORI dal gate: millisecondi, no boot)
-./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame: 248 test
+./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid: 251 test
 
 # Test in QEMU (output seriale, esce con Ctrl-C)
 ./run.sh

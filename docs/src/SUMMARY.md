@@ -129,3 +129,4 @@
 - [ADR-0099: Toppe di pixel nelle celle — `SESS_PATCH`, vita = testo](./adr/0099-toppe-di-pixel.md)
 - [ADR-0100: `formae` — componenti di disegno condivisi fra TUI e GUI](./adr/0100-componenti-formae.md)
 - [ADR-0101: QoS della console — il frame si disegna quando serve](./adr/0101-qos-console-frame.md)
+- [ADR-0102: scroll O(1) della griglia — una riga per `Vec`](./adr/0102-scroll-o1-griglia.md)
