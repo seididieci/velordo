@@ -197,6 +197,13 @@ impl Font {
     /// Il bordo destro e' `xoff + bmp.w` (il bbox puo' iniziare a sinistra
     /// della cella: `xoff` negativo); il numero di celle e' il `ceil`.
     pub fn glyph_width_cells(&mut self, cp: u32) -> usize {
+        // Fast path (ADR-0101): tutti i caratteri ASCII stanno in **una**
+        // cella (il font e' monospace e la cella e' l'advance dello spazio).
+        // Senza, ogni carattere di un flusso di testo pagava `metrics()` e la
+        // ricerca del glifo: un `hexdump` da 5 MB sono 25 M caratteri.
+        if cp < 0x80 {
+            return 1;
+        }
         // La cella base e' derivata dall'advance dello spazio (GID 0).
         let cell_w = self.metrics().cell_w;
         if cell_w == 0 {

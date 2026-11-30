@@ -117,11 +117,9 @@ pub struct Session {
     pub cursor_drawn: (usize, usize),
     /// Ultima visibilita' del cursore disegnata.
     pub cursor_drawn_visible: bool,
-    /// Il feed corrente e' "in blocco" (molti byte): lo scroll ricompone
-    /// invece di spostare i pixel (T4).
+    /// Il feed corrente e' "in blocco" (un flusso di testo): lo scroll
+    /// ricompone invece di spostare i pixel (T4).
     pub bulk_feed: bool,
-    /// Write in blocco accumulate dall'ultimo render+flush (T4/bulk).
-    pub bulk_writes: u32,
     /// Input dalla tastiera/sessione non ancora letto (byte).
     input: VecDeque<u8>,
     /// Eco dell'input sul modello (i campi password la spengono).
@@ -212,7 +210,6 @@ impl Session {
             cursor_drawn: (0, 0),
             cursor_drawn_visible: false,
             bulk_feed: false,
-            bulk_writes: 0,
             input: VecDeque::new(),
             echo: true,
             owner,

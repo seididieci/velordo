@@ -21,6 +21,7 @@ static A: std::alloc::System = std::alloc::System;
 
 pub mod disp;
 pub mod font;
+pub mod frame;
 pub mod grid;
 pub mod raster;
 pub mod surface;

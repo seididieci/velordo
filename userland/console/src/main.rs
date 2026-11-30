@@ -98,11 +98,19 @@ const NO_SHIFT: bool = false;
 /// ~80 B) e sotto un blocco di output (4 KiB): 256 B separa i due casi.
 const BULK_FEED_BYTES: usize = 256;
 
-/// T4/bulk: in un feed "in blocco" il render+flush e' differito ogni N
-/// write. Senza un timer nel kernel (niente `recv` con timeout) il batch
-/// finale lo flusha la prima write interattiva successiva (il prompt), che
-/// rende subito. Un output lungo passa da N flush dell'intera griglia a N/8.
-const BULK_FLUSH_EVERY: u32 = 8;
+/// T4/bulk: un feed **reale** (non un frame `screen_only`) il cui blocco e'
+/// lungo, **o** che arriva entro questa distanza dal precedente, e' un
+/// **flusso**: la console non disegna dentro la write, accende il frame
+/// pendente e lo disegna alla scadenza di `FrameClock` (ADR-0101). 3 tick =
+/// 30 ms: sopra, due write sono due eventi distinti (un prompt, un'eco).
+///
+/// Un blocco **lungo** e' un flusso anche quando non e' mirrorato: la shell,
+/// oltre il budget seriale per comando, scrive la coda come `screen_only`
+/// (`w1 = 1`, `term.rs::MIRROR_BUDGET`). Quei blocchi da 4 KiB sono output di
+/// un comando, non il frame di un'app (che e' piccolo e differenziale): senza
+/// questa regola il `hexdump` restava a un render per write (~45 al secondo,
+/// misurato) — la coda non mirrorata non e' meno bulk della testa.
+const STREAM_GAP_TICKS: u64 = 3;
 
 /// D8b — dimensione massima della superficie di una finestra ospite. Lo shm
 /// del kernel ha un tetto di 64 frame (256 KiB); oltre, `shm_create` fallisce.
@@ -249,6 +257,21 @@ struct Term {
     /// D8d — tick della prossima **riattaccata** della tastiera dopo la morte
     /// di `porta` (0 = attaccata: il loop dorme senza scadenza).
     kb_retry_at: i64,
+    /// QoS (ADR-0101) — l'orologio dei frame: un flusso di testo accende un
+    /// frame **pendente** e il loop lo disegna alla scadenza (duty cycle
+    /// limitato dal costo dell'ultimo render). La write interattiva e i frame
+    /// `screen_only` rendono subito.
+    frame: term::frame::FrameClock,
+    /// QoS — tick dell'ultimo feed **reale** (`mirror`): un feed ravvicinato e'
+    /// lo stesso flusso (una write piccola in mezzo a un `hexdump` non deve
+    /// forzare un render).
+    last_feed_at: u64,
+    /// QoS (solo statistica) — write che hanno acceso il frame pendente
+    /// invece di disegnare: prova che la coalescenza lavora.
+    stat_coalesced: u64,
+    /// QoS — buffer riusato per copiare la meta' OUT della mailbox di una
+    /// `SESS_WRITE` (evita un'allocazione per write).
+    sess_write: alloc::vec::Vec<u8>,
     /// D8e — **staging** del layout: `TILE_SET` scrive qui, `TILE_COMMIT`
     /// applica tutto in un render solo (niente stati intermedi a schermo).
     tile_pending: alloc::vec::Vec<(usize, musivum::Rect)>,
@@ -313,6 +336,9 @@ struct Term {
     stat_bytes: u64,
     stat_cyc_render: u64,
     stat_cyc_flush: u64,
+    /// QoS (ADR-0101): cicli spesi nel **modello** (decode + celle) dei feed.
+    /// Confrontato con `cyc/render` dice quale dei due lati limita il flusso.
+    stat_cyc_model: u64,
 }
 
 impl Term {
@@ -645,25 +671,37 @@ impl Term {
     }
 
     /// Manda i byte alla sessione `idx`: decode -> modello (con scroll) ->
-    /// render+flush **solo se la sessione e' quella disegnata**. `mirror` =
-    /// la write entra nel canale seriale (D8c2): eco, ridisegni e test no
-    /// (`SESS_WRITE.w1 = 1`).
+    /// render+flush **solo se serve** (ADR-0101).
+    ///
+    /// Un feed **lungo** (`> BULK_FEED_BYTES`) o uno **mirrorato ravvicinato**
+    /// e' un **flusso** (output di un comando): non si disegna dentro la write
+    /// — si accende il frame pendente e lo disegna il loop alla scadenza, con
+    /// un duty cycle limitato (`term::frame::FrameClock`). La reply e' gia'
+    /// partita prima del frame: il produttore non aspetta il disegno
+    /// (backpressure vera solo sulla coda dei messaggi).
+    ///
+    /// Un feed **piccolo e non mirrorato** (l'eco di un tasto, il frame
+    /// differenziale di un'app a schermo intero, ADR-0098) rende subito: e' la
+    /// latenza che l'utente sente. Un feed piccolo e mirrorato ma isolato nel
+    /// tempo (il prompt dopo un comando) e' un evento a se': anche lui subito.
     fn feed_session(&mut self, idx: usize, bytes: &[u8], mirror: bool) {
         if mirror {
             self.mirror_serial(idx, bytes);
         }
         // T4: un feed lungo e' output di un comando (blocco): lo scroll
         // ricompone invece di spostare i pixel (vedi `scroll_session`).
-        //
-        // **Solo il testo**, pero': un feed `screen_only` (`w1 = 1`) e' il
-        // **frame di un'app a schermo intero** (ADR-0098 addendum), non
-        // output di un comando. Differirlo lo lascerebbe invisibile finche'
-        // non arriva la write successiva (il primo tasto!): misurato con
-        // `fullscreen`, che restava senza frame fino alla prima pressione.
-        let bulk = mirror && bytes.len() > BULK_FEED_BYTES;
+        let now = self.now_ticks();
+        let stream = bytes.len() > BULK_FEED_BYTES
+            || (mirror
+                && self.last_feed_at != 0
+                && now.saturating_sub(self.last_feed_at) <= STREAM_GAP_TICKS);
+        if mirror {
+            self.last_feed_at = now;
+        }
+        let m0 = civis::rdtsc();
         let mut cps = match self.sessions.get_mut(idx) {
             Some(s) => {
-                s.bulk_feed = bulk;
+                s.bulk_feed = stream;
                 s.decode(bytes)
             }
             None => return,
@@ -678,6 +716,7 @@ impl Term {
             s.bulk_feed = false;
             s.give_pending(cps);
         }
+        self.stat_cyc_model += civis::rdtsc() - m0; // ADR-0101 (diagnostica)
         // D8e: hanno pixel da aggiornare **tutte** le sessioni con una tile
         // visibile, non solo quella in focus (una tile non in focus si vede lo
         // stesso: e' il suo rettangolo sullo schermo). Una sessione senza tile
@@ -685,27 +724,12 @@ impl Term {
         if !self.tiles.iter().any(|t| t.sid == idx && t.visible) {
             return;
         }
-        let bw = match self.sessions.get_mut(idx) {
-            Some(s) => s.bulk_writes,
-            None => return,
-        };
-        if bulk {
-            // T4/bulk: render+flush differiti ogni N write. Il batch finale
-            // lo flusha la write interattiva successiva (il prompt).
-            let next = bw + 1;
-            if next >= BULK_FLUSH_EVERY {
-                if let Some(s) = self.sessions.get_mut(idx) {
-                    s.bulk_writes = 0;
-                }
-                self.render();
-                self.flush_display();
-            } else if let Some(s) = self.sessions.get_mut(idx) {
-                s.bulk_writes = next;
-            }
+        if stream {
+            // QoS (ADR-0101): il frame si disegna alla scadenza. `schedule`
+            // non sposta una scadenza gia' fissata: N write = 1 frame.
+            self.stat_coalesced += 1;
+            self.frame.schedule(now);
         } else {
-            if let Some(s) = self.sessions.get_mut(idx) {
-                s.bulk_writes = 0;
-            }
             self.render();
             // Il path non-virgl di QEMU copia la risorsa nella superficie del
             // display **solo al flush**: senza, lo schermo resta nero.
@@ -802,6 +826,51 @@ impl Term {
             0
         } else {
             self.kb_retry_at as u64
+        }
+    }
+
+    /// L'orologio in tick del PIT (100 Hz). `get_ticks` e' una syscall: si
+    /// legge una volta per feed e una per frame, mai per cella.
+    fn now_ticks(&self) -> u64 {
+        civis::get_ticks().max(0) as u64
+    }
+
+    /// Scadenza del `recv_timeout`: la **minima** fra il retry della tastiera
+    /// e il frame pendente (0 = nessuna delle due: si dorme finche' arriva un
+    /// messaggio). E' questa la ragione per cui un frame non resta appeso a
+    /// tempo indefinito quando il flusso finisce.
+    fn next_deadline(&self) -> u64 {
+        let kb = self.kb_deadline();
+        let f = if self.frame.pending() {
+            self.frame.deadline()
+        } else {
+            0
+        };
+        match (kb, f) {
+            (0, x) => x,
+            (x, 0) => x,
+            (a, b) => a.min(b),
+        }
+    }
+
+    /// Disegna il frame pendente **se e' scaduto** (ADR-0101). Lo chiama il
+    /// loop a ogni giro: cosi' copre anche i `continue` dei gestori e lo
+    /// risveglio per scadenza.
+    fn pump_frame(&mut self) {
+        if !self.frame.pending() || !self.frame.due(self.now_ticks()) {
+            return;
+        }
+        self.render();
+        self.flush_display();
+    }
+
+    /// Un tag che **osserva i pixel** (CRC del frame o di una tile) deve
+    /// vedere lo stato attuale: il frame pendente si disegna subito. Senza,
+    /// un test leggerebbe lo schermo di un frame fa.
+    fn sync_frame(&mut self) {
+        if self.frame.pending() {
+            self.render();
+            self.flush_display();
         }
     }
 
@@ -1035,13 +1104,16 @@ impl Term {
         self.stat_cyc_flush += civis::rdtsc() - t0;
         if self.stat_flushes % 64 == 0 {
             civis::println!(
-                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={}",
+                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} coalesced={} gap={}",
                 self.stat_renders,
                 self.stat_cells,
                 self.stat_flushes,
                 self.stat_bytes / self.stat_flushes.max(1),
                 self.stat_cyc_render / self.stat_renders.max(1),
-                self.stat_cyc_flush / self.stat_flushes.max(1)
+                self.stat_cyc_flush / self.stat_flushes.max(1),
+                self.stat_cyc_model / self.stat_renders.max(1),
+                self.stat_coalesced,
+                self.frame.gap()
             );
         }
     }
@@ -1069,13 +1141,16 @@ impl Term {
         self.stat_cyc_flush += civis::rdtsc() - t0;
         if self.stat_flushes % 64 == 0 {
             civis::println!(
-                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={}",
+                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} coalesced={} gap={}",
                 self.stat_renders,
                 self.stat_cells,
                 self.stat_flushes,
                 self.stat_bytes / self.stat_flushes.max(1),
                 self.stat_cyc_render / self.stat_renders.max(1),
-                self.stat_cyc_flush / self.stat_flushes.max(1)
+                self.stat_cyc_flush / self.stat_flushes.max(1),
+                self.stat_cyc_model / self.stat_renders.max(1),
+                self.stat_coalesced,
+                self.frame.gap()
             );
         }
     }
@@ -1459,6 +1534,15 @@ impl Term {
     fn render(&mut self) {
         // T0 (ADR-0066): misura i cicli per render.
         let t0 = civis::rdtsc();
+        // QoS (ADR-0101): il costo che regola la distanza fra i frame si
+        // misura **solo** sui frame programmati (un flusso). Un render
+        // sincrono (prompt, repaint, resize) non falsa la stima: si limita a
+        // togliere il pendente, che ha appena disegnato lo stato attuale.
+        let tick0 = if self.frame.pending() {
+            self.now_ticks()
+        } else {
+            0
+        };
         // T4 (solo test): con la bg uniforme il percorso legacy non deve
         // comporre il wallpaper, o shift e repaint darebbero pixel diversi.
         let l0_data = if self.test_uniform_bg {
@@ -1491,6 +1575,11 @@ impl Term {
         }
         self.stat_renders += 1; // T0 (ADR-0066)
         self.stat_cyc_render += civis::rdtsc() - t0;
+        if tick0 != 0 {
+            self.frame.rendered(tick0, self.now_ticks());
+        } else {
+            self.frame.cancel();
+        }
     }
 
     /// La zona sporca della **tile `t`**: una banda di background per riga
@@ -2131,6 +2220,11 @@ fn real_main(_sp: u64) -> ! {
         mirror_left: [MIRROR_SESSION_MAX; littera::MAX_SESSIONS],
         mirror_truncated: [false; littera::MAX_SESSIONS],
         kb_retry_at: 0,
+        // QoS (ADR-0101): nessun frame pendente al boot.
+        frame: term::frame::FrameClock::new(),
+        last_feed_at: 0,
+        stat_coalesced: 0,
+        sess_write: alloc::vec::Vec::new(),
         tile_pending: alloc::vec::Vec::new(),
         tile_owner: 0,
         surface,
@@ -2153,7 +2247,7 @@ fn real_main(_sp: u64) -> ! {
         fb_slot: civis::DMA_SLOT_DEVICE,
         // T0: statistica (ADR-0066).
         stat_renders: 0, stat_cells: 0, stat_flushes: 0,
-        stat_bytes: 0, stat_cyc_render: 0, stat_cyc_flush: 0,
+        stat_bytes: 0, stat_cyc_render: 0, stat_cyc_flush: 0, stat_cyc_model: 0,
     };
 
     // Lo sfondo e' un layer: caricato PRIMA del banner, altrimenti il testo
@@ -2187,6 +2281,15 @@ fn real_main(_sp: u64) -> ! {
     //    sempre (`[console] server up`).
     term.feed_session(0, b"Velordo console server\n", false);
     let _ = civis::print_string(b"[console] server up\n");
+    // QoS (ADR-0101): il TSC calibrato una volta rende leggibili le
+    // statistiche in cicli (`cyc/render`, `cyc/model`): senza, "75 M cicli"
+    // non dice se un frame costa 12 ms o 100. Il costo e' qualche tick di
+    // spin al boot (~30 ms), una volta sola; 3 tick perche' un tick solo
+    // quantizza troppo la misura.
+    let tsc_hz = civis::tsc::tsc_calibrate(3);
+    if tsc_hz > 0 {
+        let _ = civis::println!("[console] tsc: {} MHz", tsc_hz / 1_000_000);
+    }
     log_render_marker(&term);
 
     // 6. Avvisa il parent (init): il supervisore lo usa (Fase 14).
@@ -2207,10 +2310,15 @@ fn real_main(_sp: u64) -> ! {
 
     // 8. Loop IPC: sessioni di terminale, finestre, display, tasti.
     loop {
+        // QoS (ADR-0101): un frame pendente scaduto si disegna **qui**, prima
+        // di dormire. Stando in testa al giro copre anche i `continue` dei
+        // gestori e lo risveglio per scadenza (un flusso che si ferma non
+        // lascia lo schermo fermo a meta').
+        term.pump_frame();
         // Riattacco della tastiera (morte di `porta`): un tentativo quando
         // scade, mai una attesa bloccante.
         term.kb_retry();
-        match civis::recv_timeout(term.kb_deadline()) {
+        match civis::recv_timeout(term.next_deadline()) {
             Ok(msg) => {
                 match msg.tag {
                     civis::INPUT_NOTIFY => {
@@ -2284,6 +2392,8 @@ fn real_main(_sp: u64) -> ! {
 
                     civis::syscall_numbers::CONSOLE_FRAME_CRC => {
                         // T4 (solo test): CRC del framebuffer visibile.
+                        // QoS (ADR-0101): si legge la superficie **attuale**.
+                        term.sync_frame();
                         let (crc, bytes) = term.frame_crc();
                         let _ = civis::reply(msg.tag, crc as u64, bytes as u64);
                     }
@@ -2547,6 +2657,10 @@ fn real_main(_sp: u64) -> ! {
                     }
 
                     civis::TILE_CRC => {
+                        // QoS (ADR-0101): un CRC della tile deve vedere il
+                        // frame attuale, non quello di prima (il test del DE
+                        // confronta due tile subito dopo un commit).
+                        term.sync_frame();
                         match term.tile_crc(msg.w0 as usize) {
                             Some((bytes, crc)) => {
                                 let _ = civis::reply(civis::TILE_CRC, bytes as u64, crc as u64);
@@ -2659,7 +2773,11 @@ fn real_main(_sp: u64) -> ! {
                             let _ = civis::reply(SESS_WRITE, !0, 0);
                             continue;
                         };
-                        let mut data = alloc::vec![0u8; len];
+                        // QoS (ADR-0101): il buffer della write si riusa (un
+                        // `hexdump` sono ~10 000 `SESS_WRITE` da 2 KiB: niente
+                        // allocazione per ognuna).
+                        let mut data = core::mem::take(&mut term.sess_write);
+                        data.resize(len, 0);
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 (mb as *const u8).add(sess_proto::OUT_OFF),
@@ -2668,6 +2786,8 @@ fn real_main(_sp: u64) -> ! {
                             );
                         }
                         term.feed_session(sid, &data, msg.w1 == 0);
+                        data.clear();
+                        term.sess_write = data;
                         let _ = civis::reply(SESS_WRITE, len as u64, 0);
                     }
 

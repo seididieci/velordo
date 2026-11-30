@@ -5475,3 +5475,85 @@ invalidate_rows(rows)` invalida solo le prime `rows` righe; il monitor riempie
 MEM deve restare **uguale** fra due screendump (`run-monitor-tests.sh`, 13
 check). Verifica: dopo il fix la barra resta a `y=76` in tutti i 5 frame e il
 titolo ha 700+ px bianchi in riga 0 (prima 0).
+
+## Q1 — QoS della console: il frame si disegna quando serve (ADR-0101)
+
+**Il sintomo.** Con `hexdump /bg.bmp` (5,2 MB → ~19 MB di testo) il sistema
+non "volava": la console era al ~100% del suo tempo a disegnare e il produttore
+aspettava ogni disegno. La misura che ha aperto la fase (dagli `[console]
+stats` già in essere, T0/ADR-0066): un render di tile intera costa **~78 M
+cicli TSC** (18–25 ms per 4 608 celle), e ogni **write** del client ne pagava
+uno — la shell scrive a blocchi da ~4 KiB, quindi ~9 500 render per il file.
+Il mirror seriale per comando si ferma a 256 KiB e la **coda** viaggia come
+`screen_only` (`SESS_WRITE.w1 = 1`): il grosso del flusso non era nemmeno
+"mirrorato", ma veniva disegnato una volta per write come tutto il resto.
+
+Baseline misurata **A/B** (stash delle modifiche, stesso QEMU, TCG,
+`FB_WINDOW=1`): **218 s** e 9 535 render. Il vecchio appunto "31 s" di T4 era
+di un'altra configurazione: da qui in poi i numeri si prendono solo A/B.
+
+**La decisione.** Il periodo fra i frame è un **duty cycle misurato**:
+`term::frame::FrameClock` (puro, unit test host) tiene la scadenza assoluta in
+tick del PIT e il costo dell'ultimo render; il periodo è `4 x costo` clampato
+`[6, 20]` tick (60–200 ms). `deadline == 0` = nessun frame pendente — lo stesso
+sentiero di `recv_timeout(0)` = "mai" (E1/ADR-0083), così i due zeri non
+possono divergere. Un feed è un **flusso** se supera 256 B (**qualunque** feed,
+anche `screen_only`) o se è mirrorato e ravvicinato (≤ 30 ms); i flussi
+accendono il pendente, tutto il resto rende subito. Il disegno del pendente sta
+**in testa** al giro del loop (i gestori usano `continue`), con
+`recv_timeout(min(kb, frame))`; `render()` chiude sempre il frame che ha
+disegnato (misurando il costo), così i ~12 chiamanti sincroni esistenti non
+cambiano; `CONSOLE_FRAME_CRC`/`TILE_CRC` chiamano `sync_frame()` prima di
+leggere i pixel.
+
+**Le trappole (pagate).**
+
+1. **La coda di un comando non è mirrorata**: classificare il flusso con
+   `mirror && ...` lasciava il grosso del `hexdump` a un render per write.
+   Innocuo in apparenza — "è `screen_only`, quindi è il frame di un'app" — ma
+   il `screen_only` di un comando sono blocchi da 4 KiB, non un frame
+   differenziale. La regola giusta distingue per **dimensione**, non per flag.
+   Il primo giro del test lo ha mostrato con `coalesced` **fermo** a 182
+   mentre i render salivano di 64 in 64.
+2. **Il pump in testa al giro**, non in fondo: i gestori `continue` e un pump
+   in coda salterebbe proprio i percorsi caldi.
+3. **`sendkey` vuole i nomi dei tasti** (`spc`, `ret`, `slash`, `dot`,
+   `shift-minus`, `semicolon`, `shift-<c>` per le maiuscole). Digitando i
+   caratteri grezzi, `hexdump /bg.bmp` arrivava alla shell come `hexdump
+   bgbmp`: per due giri il test QoS ha misurato **un altro comando** (636 ms,
+   "Comando non trovato"). Lezione: un test che digita deve poter **leggere**
+   ciò che ha digitato.
+4. **Il prompt `$ ` esiste già nel log di boot**: "comando finito" non può
+   essere "trovo `$ `" (la prima versione misurava 636 ms di niente), deve
+   essere "**conto** i prompt".
+5. **Un tag che osserva i pixel deve sincronizzare**, o legge il frame
+   precedente: il test del DE confronta due tile subito dopo un commit.
+
+**I numeri, dopo** (A/B, stesse condizioni): **57–60 s** (3,7×), **639–767**
+render (12,4× meno), `coalesced` ~9 500–10 000, `gap` 6–8 tick, quota di
+disegno **23%** dei cicli (`cyc/render` vs `cyc/model`), echo round-trip a
+flusso finito invariato (~0,2 s), tre screendump durante il flusso che
+**differiscono** (lo schermo avanza: non è congelato).
+
+Per rendere la proprietà **verificabile su qualunque hardware** la console
+stampa una volta al boot `[console] tsc: N MHz` (`tsc_calibrate(3)`) e
+normalizza `cyc/model` per frame come `cyc/render`: il **rapporto** fra i due è
+la quota di disegno, che il test asserisce `<= 40%` (misurato 23%).
+
+**Ritocchi minori nello stesso giro**: fast path ASCII in
+`Font::glyph_width_cells` (`cp < 0x80` → 1 cella: 19 M caratteri non pagano
+più `metrics()` + cache del glifo) e `hexdump` che stampa **per blocco letto**
+da 4096 B invece di accumulare la coda fino a EOF (il buffer resta ~4 KB e il
+testo scorre prima).
+
+**Cosa resta**: il modello è ora il 77% dei cicli (decode + `put_wide` per
+cella, con `span_at` e marcatore di danno). Un fast path per le sequenze ASCII
+semplici è la prossima leva, dichiarata nell'ADR. Lo **storico scorrevole**
+(`Shift+PgUp`) è disegnato in appendice all'ADR (vista nel `Grid`, ancoraggio
+assoluto, `SESS_SCROLL` 0xB8 dal DE, cursore solo a `view == 0`) e messo in
+`ROADMAP.md` fra le Pianificate.
+
+**Verifica**: unit 248/248, gate `[gate] PASS` (6 righe + shell 33/33),
+`run-tui-tests.sh` PASS, `run-monitor-tests.sh` PASS (13 check),
+`run-desktop-tests.sh` PASS, e il nuovo `scripts/run-qos-tests.sh` PASS (7
+check, fuori dal gate: dipende da timing e CPU).

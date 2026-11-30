@@ -277,9 +277,14 @@ pub(crate) fn cmd_hexdump(args: &[&str]) -> i64 {
             break;
         }
         hexdump_emit(&buf[..n], &mut off, &mut out);
-    }
-    if !out.is_empty() {
-        term::term_print(out.as_str());
+        // ADR-0101: si stampa **per blocco letto**, non accumulando la coda
+        // fino alla fine: il testo comincia a scorrere subito e il buffer
+        // resta ~4 KB (il resto lo scarica gia' `hexdump_emit` alla soglia).
+        // Il console server coalesce i frame invece di pagarne uno per write.
+        if !out.is_empty() {
+            term::term_print(out.as_str());
+            out.clear();
+        }
     }
     let _ = civis::close(fd);
     0

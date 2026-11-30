@@ -634,6 +634,36 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   coperto dalla card, barra RAM che sale). Il monitor riempie e invalida
   `rows-1` righe (`invalidate_rows`), l'ultima resta `(' ', BLACK)` in `cur` e
   `shown` → mai emessa.
+- **QoS della console (Q1, ADR-0101)**: il frame si disegna **quando serve**,
+  non a ogni write. `libs/term::frame::FrameClock` (puro, unit test host):
+  scadenza assoluta in tick del PIT, periodo = `FRAME_COST_DUTY (4) x costo
+  dell'ultimo render` clampato `[6, 20]` tick (60–200 ms) — un **duty cycle**
+  (il disegno resta ~1/4 dei cicli su qualunque hardware). `deadline == 0` =
+  nessun frame pendente **e** "mai" per `recv_timeout` (stesso sentinella per
+  costruzione). Un feed e' un **flusso** se supera `BULK_FEED_BYTES` (256 B,
+  **anche** `screen_only`: la coda di un comando oltre il budget seriale del
+  client e' `w1 = 1` ma resta output di un comando, blocchi da 4 KiB) **o** se
+  e' mirrorato e ravvicinato (`STREAM_GAP_TICKS` 3 = 30 ms); i flussi
+  `frame.schedule(now)` + `stat_coalesced += 1`, tutto il resto (prompt, eco,
+  frame differenziale di un'app) rende **subito**. Il pendente lo disegna il
+  loop **in testa al giro** (`pump_frame`, perche' i gestori usano `continue`)
+  con `recv_timeout(next_deadline())` = min(tastiera, frame); `render()` chiude
+  sempre il frame che ha disegnato (`rendered`/`cancel`: i ~12 chiamanti
+  sincroni non cambiano e la stima non si falsa); `CONSOLE_FRAME_CRC` e
+  `TILE_CRC` chiamano `sync_frame()` (osservano i **pixel**), `CONSOLE_ROW_CRC`
+  / `CONSOLE_STATE` / `SESS_*` no (modello). Ritocchi: fast path ASCII in
+  `Font::glyph_width_cells` (`cp < 0x80` → 1 cella) e `hexdump` a blocchi da
+  4096 B. **Numeri A/B** (TCG, `FB_WINDOW=1`): `hexdump /bg.bmp` 5,2 MB da
+  **218 s a ~59 s** (3,7x), render da 9 535 a ~700 (12,4x), quota di disegno
+  23% dei cicli (`cyc/render` vs `cyc/model`), schermo che avanza durante il
+  flusso. **Trappole**: la coda non mirrorata **e'** bulk (classificare con
+  `mirror &&` lasciava `coalesced` fermo); il pump va in testa; `sendkey` di
+  QEMU vuole i nomi (`spc`/`ret`/`slash`/`dot`/`shift-minus`/`semicolon`,
+  `shift-<c>` per le maiuscole) o il test digita **un altro comando**; il
+  prompt `$ ` esiste gia' nel log di boot (conta i prompt, non cercarli).
+  Prova: `scripts/run-qos-tests.sh` (fuori dal gate, 7 check). Prossima leva:
+  il **modello** (77% dei cicli); lo **storico scorrevole** (`Shift+PgUp`) e'
+  disegnato in appendice all'ADR e pianificato in `ROADMAP.md`.
 - **Stato e futuro**: `ROADMAP.md` (sorgente unica: tabella completate 1-57, Pianificate, Parcheggiate).
 - **Storia dettagliata**: `docs/src/14-cronologia-fasi.md` (log per fase: decisioni, bug trovati, lezioni, validazioni).
 - **Personalità POSIX separata (Fase 58, ADR-0041, chiusa)**: meccanismo
@@ -1074,8 +1104,12 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
 # Monitor di sistema (M4, ADR-0100, FUORI dal gate: prende la tela della sessione)
 ./scripts/run-monitor-tests.sh   # 1 Hz senza tasti, pausa, sort, selezione, pixel, uscita
 
+# QoS della console (Q1, ADR-0101, FUORI dal gate: timing/CPU): hexdump 5,2 MB,
+# coalescing, duty cycle (gap), quota di disegno <= 40%, schermo che avanza
+./scripts/run-qos-tests.sh
+
 # Unit test host dei crate condivisi (FUORI dal gate: millisecondi, no boot)
-./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls: 243 test
+./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame: 248 test
 
 # Test in QEMU (output seriale, esce con Ctrl-C)
 ./run.sh

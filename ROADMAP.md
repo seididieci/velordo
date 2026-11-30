@@ -11,7 +11,7 @@ ricompilare se stesso. Ordina le priorita' (storage veloce prima, servizi
 fuori dal kernel poi, personalita' per software reale dopo) senza pianificare
 nulla da solo.
 
-## Stato (completate 1-57 + E0 + E1 + E2 + N8 + D8a + D8b + D8c1 + D8c2 + D8d + D8e + D8f + S3.3c + S3.3d + S3.4)
+## Stato (completate 1-57 + E0 + E1 + E2 + N8 + D8a + D8b + D8c1 + D8c2 + D8d + D8e + D8f + S3.3c + S3.3d + S3.4 + Q1)
 
 Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` +
 `[posixtests] PASS 4/4` + `[identistest] PASS 12/12` + `[usertests] PASS 72/72` +
@@ -185,6 +185,42 @@ nella stessa QEMU: login via `sendkey`, `--attach-pid`), zero FAIL/PANIC/FAULT;
 ## Pianificate
 
 Voci con scope e vittoria dichiarati (non date).
+
+- [x] **Q1 — QoS della console: il frame si disegna quando serve** (ADR-0101,
+      completata 2026-11-30): il terminale era **render-bound** sotto output di
+      massa (un render di tile intera ~78 M cicli TSC, una volta **per write**).
+      `libs/term::frame::FrameClock` (puro, unit test host): scadenza assoluta
+      in tick del PIT e periodo = `4 x costo_ultimo_render` clampato
+      `[6, 20]` tick — un **duty cycle**, uguale su TCG e KVM. Un feed e' un
+      **flusso** se supera 256 B (**anche** `screen_only`: la coda di un
+      comando dopo il budget seriale del client) o se e' mirrorato e
+      ravvicinato (<= 30 ms); i flussi accendono il frame pendente, tutto il
+      resto (prompt, eco, frame differenziale di un'app) rende **subito**. Il
+      loop disegna il pendente **in testa al giro** (`recv_timeout` sulla
+      scadenza minima fra tastiera e frame); `render()` chiude sempre il frame
+      che ha disegnato (misurando il costo), `CONSOLE_FRAME_CRC`/`TILE_CRC`
+      sincronizzano prima di leggere i pixel. Ritocchi: fast path ASCII in
+      `Font::glyph_width_cells`, `hexdump` a blocchi, diagnostica `coalesced`
+      + `cyc/model` + `[console] tsc`. Vittoria misurata A/B (TCG,
+      `FB_WINDOW=1`): `hexdump /bg.bmp` (5,2 MB) da **218 s a ~59 s** (3,7x),
+      render da 9 535 a ~700 (12,4x), quota di disegno **23%** dei cicli,
+      schermo che **avanza** durante il flusso, gate 6 righe + 33/33 e
+      TUI/monitor/desktop invariati. Prova: `scripts/run-qos-tests.sh` (fuori
+      dal gate). Prossima leva dichiarata: il **modello** (77% dei cicli).
+
+- [ ] **Storico della shell scorrevole (`Shift+PgUp`)** (disegno in ADR-0101
+      appendice, non implementato): `view: usize` in `term::Grid` (offset in
+      righe dall'inizio dello scrollback, `0` = live), ancoraggio **assoluto**
+      mentre si e' scostati (una riga che esce fa crescere `view`; clamp
+      all'evizione), renderer che legge **solo** dagli accessori e rect sporco
+      in coordinate di vista, cambio di vista via `schedule_frame()` (mai
+      `render()` diretto), cursore disegnato solo con `view == 0`, toppe
+      mappate sulla stessa riga. Protocollo: `SESS_SCROLL` (0xB8) dal DE
+      (>= `ThirdParty`) sulla sessione **attaccata**; qualunque tasto torna al
+      live, alt screen forza `view = 0`; indicatore a celle (scrollbar +
+      badge `STORICO`). Vittoria: `Shift+PgUp`/`Shift+PgDn` mostrano la storia
+      senza perdere il live, il testo a schermo non sembra mai live quando non
+      lo e'; gate e suite del terminale invariati.
 
 - [x] **E1 — `SYS_RECV` con deadline** (ADR-0083, completata 2026-11-19):
       `ipc_recv_until(deadline)` + `recv_deadline` nel PCB + sweep in `on_tick`
