@@ -259,12 +259,18 @@ Voci con scope e vittoria dichiarati (non date).
       in cache). Dall'inizio del lavoro: `bg.bmp` **57,9 s → 7,85 s** (7,4x),
       `font.ttf` **27,9 s → 3,88 s** (7,2x).
 
-- [ ] **Q4 — chunk piu' grandi nella sessione** (prossima leva, ADR-0104
-      §"cosa resta"): la mailbox di sessione e' **una pagina** (OUT 2 KiB), un
-      round trip IPC ogni 2 KiB di testo. Piu' pagine di shm (o una finestra di
-      chunk) riducono di N volte il costo per write; e' una modifica al layout
-      di `sess-proto` + `civis::sess`, **non** una syscall. Vittoria attesa:
-      `font.ttf` sotto i 2,5 s (oggi il client e' ~2 s di IPC/FS).
+- [x] **Q4 — mailbox di sessione a 4 pagine** (ADR-0105, completata
+      2026-11-30): `OUT`/`IN` da 8 KiB (16 KiB di shm per sessione),
+  `MAILBOX_PAGES` derivato. I comandi di sessione **dimezzano** (`bg.bmp`
+  8 869 → 4 547, `font.ttf` 1 756 → 984) ma il **muro non cambia** (7 846 vs
+  7 850 ms; 3 878 vs 3 881 ms): la write e' sincrona, quindi il round trip e'
+  il lavoro del server, non l'overhead per chiamata. Resta come lavoro in meno
+  e base per blocchi piu' grandi. Nello stesso giro: diagnostica `cyc/mirror`
+  (mirror seriale = **1,22 G cicli, 0,34 s, 4,6%** su `bg.bmp`: misurato, non
+  dominante). **Ottimizzazione sospesa qui**: nessuna voce domina piu' (modello
+  2,5 s, render 1,6 s, FS 1,4 s, formattazione+IPC ~2 s, mirror 0,34 s su 7,85
+  s). Bilancio della serie: `bg.bmp` **57,9 → 7,85 s** (7,4x), `font.ttf`
+  **27,9 → 3,88 s** (7,2x), console dal ~100% al ~30% di CPU.
 
 - [ ] **Q5 — render a schermo pieno** (ADR-0103/0104): con il modello a
       ~0,12 us/carattere il flusso e' meta' render (`cyc/render` ~49 M/frame su

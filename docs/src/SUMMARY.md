@@ -132,3 +132,4 @@
 - [ADR-0102: scroll O(1) della griglia — una riga per `Vec`](./adr/0102-scroll-o1-griglia.md)
 - [ADR-0103: micro-ottimizzazioni del percorso caldo — blend e `hexdump`](./adr/0103-micro-ottimizzazioni-percorso-caldo.md)
 - [ADR-0104: fast path del modello — il testo normale si scrive a run](./adr/0104-fast-path-modello-run.md)
+- [ADR-0105: mailbox di sessione a 4 pagine (Q4)](./adr/0105-mailbox-4-pagine.md)

@@ -344,6 +344,9 @@ struct Term {
     /// **costante** (non O(rows)).
     stat_cyc_scroll: u64,
     stat_scrolls: u64,
+    /// Cicli del **mirror seriale** (`SYS_WRITE` raw, dentro `feed_session`
+    /// ma fuori dal timer del modello): la UART costa per byte.
+    stat_cyc_mirror: u64,
 }
 
 impl Term {
@@ -691,7 +694,9 @@ impl Term {
     /// tempo (il prompt dopo un comando) e' un evento a se': anche lui subito.
     fn feed_session(&mut self, idx: usize, bytes: &[u8], mirror: bool) {
         if mirror {
+            let t = civis::rdtsc();
             self.mirror_serial(idx, bytes);
+            self.stat_cyc_mirror += civis::rdtsc() - t;
         }
         // T4: un feed lungo e' output di un comando (blocco): lo scroll
         // ricompone invece di spostare i pixel (vedi `scroll_session`).
@@ -1125,7 +1130,7 @@ impl Term {
         self.stat_cyc_flush += civis::rdtsc() - t0;
         if self.stat_flushes % 64 == 0 {
             civis::println!(
-                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} cyc/scroll={} scrolls={} coalesced={} gap={}",
+                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} cyc/scroll={} cyc/mirror={} scrolls={} coalesced={} gap={}",
                 self.stat_renders,
                 self.stat_cells,
                 self.stat_flushes,
@@ -1134,6 +1139,7 @@ impl Term {
                 self.stat_cyc_flush / self.stat_flushes.max(1),
                 self.stat_cyc_model / self.stat_renders.max(1),
                 self.stat_cyc_scroll / self.stat_scrolls.max(1),
+                self.stat_cyc_mirror,
                 self.stat_scrolls,
                 self.stat_coalesced,
                 self.frame.gap()
@@ -1164,7 +1170,7 @@ impl Term {
         self.stat_cyc_flush += civis::rdtsc() - t0;
         if self.stat_flushes % 64 == 0 {
             civis::println!(
-                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} cyc/scroll={} scrolls={} coalesced={} gap={}",
+                "[console] stats: renders={} cells={} flushes={} B/flush={} cyc/render={} cyc/flush={} cyc/model={} cyc/scroll={} cyc/mirror={} scrolls={} coalesced={} gap={}",
                 self.stat_renders,
                 self.stat_cells,
                 self.stat_flushes,
@@ -1173,6 +1179,7 @@ impl Term {
                 self.stat_cyc_flush / self.stat_flushes.max(1),
                 self.stat_cyc_model / self.stat_renders.max(1),
                 self.stat_cyc_scroll / self.stat_scrolls.max(1),
+                self.stat_cyc_mirror,
                 self.stat_scrolls,
                 self.stat_coalesced,
                 self.frame.gap()
@@ -2279,7 +2286,7 @@ fn real_main(_sp: u64) -> ! {
         // T0: statistica (ADR-0066).
         stat_renders: 0, stat_cells: 0, stat_flushes: 0,
         stat_bytes: 0, stat_cyc_render: 0, stat_cyc_flush: 0, stat_cyc_model: 0,
-        stat_cyc_scroll: 0, stat_scrolls: 0,
+        stat_cyc_scroll: 0, stat_scrolls: 0, stat_cyc_mirror: 0,
     };
 
     // Lo sfondo e' un layer: caricato PRIMA del banner, altrimenti il testo

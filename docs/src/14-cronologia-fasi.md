@@ -5727,3 +5727,44 @@ stop prima dell'ultima colonna, run che non attraversa un ESC; +2 sul put),
 gate `[gate] PASS` (6 righe + shell 33/33), `run-tui-tests.sh` PASS (20),
 `run-monitor-tests.sh` PASS (13), `run-desktop-tests.sh` PASS,
 `run-qos-tests.sh` PASS su `bg.bmp` e `font.ttf`.
+
+## Q4 — Mailbox di sessione a 4 pagine (ADR-0105) e chiusura della serie
+
+**L'ultima leva, e la lezione che chiude il cerchio.** La mailbox era **una
+pagina** (`OUT`/`IN` da 2 KiB, `MAX_CHUNK = 2048`): ogni write del client era
+un round trip IPC completo. Su `hexdump /bg.bmp` erano **8 869 comandi** di
+sessione per un solo comando della shell. Portata a **4 pagine** (metà da
+8 KiB), con `MAILBOX_PAGES` derivato: il layout era già centralizzato in
+`sess-proto`, quindi il cambio tocca un file più il test di geometria (che
+asseriva `IN_OFF % 4096 == IN_OFF`, vero solo con una pagina).
+
+**I comandi dimezzano, il muro non si muove**: `coalesced` 8 869 → **4 547**
+(`bg.bmp`) e 1 756 → **984** (`font.ttf`), ma il tempo resta 7 846 vs 7 850 ms
+e 3 878 vs 3 881 ms. La ragione è nel protocollo: la write è **sincrona** — il
+client resta bloccato finché il server non ha consumato la metà OUT — quindi
+il round trip **è** il lavoro del server (decode + celle + render). Dimezzare
+le chiamate dimezza un overhead che era già piccolo. Il cambio resta (meno
+shm ops, meno dispatch, blocchi non spezzati) ma non è una vittoria di
+throughput, e va detto.
+
+**La voce senza contatore.** Restava il **mirror seriale** (`SYS_WRITE` raw
+alla UART, dentro `feed_session` ma fuori dal timer del modello): aggiunto
+`cyc/mirror`, misurato **1 218 679 380 cicli = 0,34 s (4,6%)** su `bg.bmp`.
+Reale, non dominante (la UART costa ~1,3 µs/byte, il budget di 256 KiB la
+tiene a bada).
+
+**Dove va il tempo, adesso** (`bg.bmp`, 7,85 s): modello 2,5 s (di cui 0,8 s
+di scroll), render 1,6 s, read dal FS ~1,4 s, formattazione + IPC + copie
+~2,0 s, mirror 0,34 s. **Nessuna voce domina**: è il punto in cui si smette
+(scelta dell'utente). Le prossime leve restano in `ROADMAP.md`: **Q5** (render
+a schermo pieno) e, fuori dal terminale, lo **storico scorrevole**.
+
+**Bilancio della serie** (un file da 5,2 MB e uno da 2,38 MB, TCG, misure A/B
+nello stesso ambiente): `hexdump /bg.bmp` **57,9 → 7,85 s** (7,4×),
+`hexdump /font.ttf` **27,9 → 3,88 s** (7,2×), console dal **~100% al ~30%** di
+CPU durante il flusso, con i marker di rendering e i 33 check della shell
+invariati a ogni passo.
+
+**Verifica**: unit 257/257, gate `[gate] PASS` (6 righe + 33/33),
+`run-tui-tests.sh` PASS (20), `run-monitor-tests.sh` PASS (13),
+`run-desktop-tests.sh` PASS, `run-qos-tests.sh` PASS su `bg.bmp` e `font.ttf`.

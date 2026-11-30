@@ -381,7 +381,8 @@ log seriale.
   allineata ai confini UTF-8, resize con reflow, tabella con
   creazione/focus/binding/attachment/purge e tetto a 8, identità di sessione:
   set/clear, UTF-8 e lunghezza fail-loud, purga per `auth_by`; S3.3c) e
-  `libs/sess-proto` (layout della mailbox: OUT/IN, `MAX_CHUNK`, `fits`),
+  `libs/sess-proto` (layout della mailbox: OUT/IN, `MAX_CHUNK`, `fits`,
+  geometria di pagina — 4 pagine, metà da 8 KiB — ADR-0105),
   `libs/pictura` (primitive bitmap delle toppe: fill/clip, barra, sparkline,
   linea con spessore, **alpha/gradiente/arrotondati/polilinea**), `libs/tabula`
   (canvas a celle con **copia ombra**: primo frame intero, nessun cambio = zero

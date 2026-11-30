@@ -721,6 +721,21 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   e confrontava due sessioni vuote: nei test di equivalenza asserire una
   **precondizione**. Leva successiva: **Q4** (chunk > 2 KiB) e **Q5** (render),
   in `ROADMAP.md`.
+- **Mailbox di sessione a 4 pagine (Q4, ADR-0105)**: `OUT`/`IN` da 8 KiB
+  (16 KiB di shm per sessione, `MAILBOX_PAGES` **derivato** da `MAILBOX_BYTES`:
+  il `munmap` vuole la stessa geometria dello `shm_map`). I comandi di sessione
+  **dimezzano** (`bg.bmp` 8 869 → 4 547) ma il muro **non cambia** (7 846 vs
+  7 850 ms): la write e' sincrona, il round trip *e'* il lavoro del server, non
+  l'overhead per chiamata. Diagnostica nuova: `cyc/mirror` (mirror seriale =
+  1,22 G cicli, **0,34 s, 4,6%** su `bg.bmp`). **Ottimizzazione sospesa qui**
+  (scelta utente): nessuna voce domina — modello 2,5 s, render 1,6 s, FS 1,4 s,
+  formattazione+IPC ~2 s, mirror 0,34 s su 7,85 s. Bilancio della serie
+  ADR-0101→0105: `hexdump /bg.bmp` **57,9 → 7,85 s** (7,4x), `font.ttf`
+  **27,9 → 3,88 s** (7,2x), console dal ~100% al ~30% di CPU. Restano Q5
+  (render) e lo storico scorrevole. **Trappola**: un cambio che dimezza i
+  comandi puo' essere invisibile se il round trip e' dominato dal lavoro
+  dentro — misurare il muro, non il contatore; e il test di geometria non deve
+  assumere una pagina sola (`IN_OFF % 4096 == IN_OFF` era vero solo con 1).
 - **Stato e futuro**: `ROADMAP.md` (sorgente unica: tabella completate 1-57, Pianificate, Parcheggiate).
 - **Storia dettagliata**: `docs/src/14-cronologia-fasi.md` (log per fase: decisioni, bug trovati, lezioni, validazioni).
 - **Personalità POSIX separata (Fase 58, ADR-0041, chiusa)**: meccanismo

@@ -2,38 +2,46 @@
 
 //! Layout della **mailbox di sessione** (D8c1, ADR-0089).
 //!
-//! Una sessione di `littera` ha una pagina condivisa (shm creata dal server,
-//! mappata in RW da server e client) divisa in due meta':
+//! Una sessione di `littera` ha una shm condivisa (creata dal server, mappata
+//! in RW da server e client) divisa in due meta':
 //!
 //! ```text
-//! 0x000..0x800  OUT  client -> server  (SESS_WRITE, SESS_TEST_INPUT)
-//! 0x800..0xFFF  IN   server -> client  (SESS_READ, SESS_DUMP)
+//! 0x0000..0x2000  OUT  client -> server  (SESS_WRITE, SESS_TEST_INPUT)
+//! 0x2000..0x4000  IN   server -> client  (SESS_READ, SESS_DUMP)
 //! ```
 //!
 //! L'accesso e' **sincrono**: il client riempie la sua meta' e resta bloccato
 //! nella `send` mentre il server consuma; non serve un cursore head/tail.
 //! Il formato e' condiviso da `civis::sess` (client) e `littera` (server):
 //! una sola fonte, come `net-ep` per i ring di rete.
+//!
+//! Q4 (ADR-0105): la mailbox e' **4 pagine**, non una. Con una meta' da 2 KiB
+//! ogni blocco di testo pagava un round trip IPC completo; il caso vero (un
+//! comando che scrive a blocchi da ~4 KiB) ora entra in **un** comando, e un
+//! frame di un'app (che si spezzava a 2 KiB) costa meta' dei giri.
 
-/// Dimensione della mailbox (una pagina).
-pub const MAILBOX_BYTES: usize = 4096;
+/// Dimensione della mailbox (quattro pagine: due per meta').
+pub const MAILBOX_BYTES: usize = 16384;
 
 /// Inizio della meta' di **uscita** (client → sessione).
 pub const OUT_OFF: usize = 0;
 
 /// Inizio della meta' di **ingresso** (sessione → client).
-pub const IN_OFF: usize = 2048;
+pub const IN_OFF: usize = 8192;
 
 /// Dimensione di ciascuna meta': il massimo trasferibile per comando.
-pub const HALF: usize = 2048;
+///
+/// 8 KiB coprono un blocco di `hexdump` (4000 B), una riga lunga e una fetta
+/// di differenziale di un'app senza spezzarli.
+pub const HALF: usize = 8192;
 
 /// Il massimo numero di byte di un singolo comando (`SESS_WRITE`,
 /// `SESS_READ`, `SESS_DUMP`): la capienza di una meta'.
 pub const MAX_CHUNK: usize = HALF;
 
-/// La mailbox e' grande esattamente una pagina (il `munmap` vuole geometria
-/// di pagina: si mappa/smappa `MAILBOX_BYTES`).
-pub const MAILBOX_PAGES: usize = 1;
+/// Pagine della mailbox: il `munmap` vuole geometria di pagina (si
+/// mappa/smappa `MAILBOX_BYTES`).
+pub const MAILBOX_PAGES: usize = MAILBOX_BYTES / 4096;
 
 /// Lunghezza massima dell'**alt-text** di una toppa (ADR-0099): sta nel
 /// byte alto di `SESS_PATCH_BEGIN.w1`.
@@ -72,8 +80,11 @@ mod tests {
     }
 
     #[test]
-    fn pagina_intera() {
+    fn geometria_di_pagina() {
         assert_eq!(MAILBOX_PAGES * 4096, MAILBOX_BYTES);
-        assert_eq!(IN_OFF % 4096, IN_OFF, "IN e' dentro la pagina");
+        assert_eq!(IN_OFF % 4096, 0, "IN comincia a un confine di pagina");
+        assert_eq!(OUT_OFF % 4096, 0);
+        // Due pagine per meta': il chunk comodo di un comando di testo.
+        assert!(MAX_CHUNK >= 4096, "una write da 4 KiB deve stare in un comando");
     }
 }
