@@ -225,19 +225,34 @@ Voci con scope e vittoria dichiarati (non date).
       test invariati. Nuovo collo misurato con una prova divisa: FS 0,6 s,
       **client** (formattazione) 2,9 s, terminale ~5 s su 7,9 s.
 
-- [ ] **Q2b — disegno del glifo** (prossima leva dichiarata, ADR-0101 §"il
-      prossimo collo di bottiglia"): `blend()` fa tre divisioni intere per
-      pixel d'inchiostro e `glyph_pixels` fa `get`+`blend`+`put` per ognuno
-      (~350 000 pixel per frame, ~55 M cicli). Fast path `cov == 255` (put
-      diretto), `blend` con moltiplicazioni, cache della bitmap d'inchiostro
-      per `(cp, fg)` (un hexdump ha ~17 glifi e un colore: diventa un blit).
-      Vittoria attesa: `cyc/render` 55 M → ~15 M, cioè ~2 s su `font.ttf` e
-      ~4 s su `bg.bmp`; da rimisurare con `run-qos-tests.sh` (`cyc/render`).
+- [x] **Q2b — disegno del glifo** (ADR-0103, completata 2026-11-30):
+      `blend()` senza divisioni (`(x*257+257)>>16` e' **esatto** per
+      `x <= 65025`, unit test esaustivo sulla copertura: i pixel devono
+      restare bit-identici o cambiano i marker CRC) e `glyph_pixels` con il
+      clip calcolato **una volta** (nessun bounds check per pixel, puntatore di
+      riga avanzato di 4 byte) e copertura piena (`cov == 255`) scritta senza
+      leggere il fondo. **Risultato misurato: `cyc/render` 55 815 145 →
+      52 029 717** (−7%), end-to-end −2,5%. Meno del previsto perche' il
+      render non e' dominato dai glifi: ~16 000 cicli/cella si spiegano con la
+      **banda di fondo** (4 MB/frame, ~35%), glifi ~27%, lavoro per cella ~20%.
 
-- [ ] **Q2c — formattazione nel client**: `hexdump` costruisce 8,8 MB di testo
-      con un `push` per nibble (misurato: 2,9 s su 7,9 s di `font.ttf`, di cui
-      0,6 s di FS). Tabella nibble→2 char, buffer riusato, blocchi piu' grandi
-      (oggi `SESS_WRITE` = 2 KiB: la mailbox e' una pagina, `MAX_CHUNK`).
+- [x] **Q2c — formattazione nel client** (ADR-0103, completata 2026-11-30):
+      la riga di `hexdump` si compone in un buffer di stack (59 B) e si accoda
+      con **una** `push_str` (era un `push` per nibble). Output **byte
+      identico**. **Non misurabile** end-to-end: i 2,9 s attribuiti alla
+      "formattazione" sono in gran parte read dal FS (0,6 s) e ~2 200 write su
+      `/dev/null`. Resta come lavoro in meno per byte.
+
+- [ ] **Q3 — fast path ASCII nel modello** (la leva vera, misurata in
+      ADR-0103): `Session::put` chiama `span_at` + `clear_span` per **ogni**
+      carattere (~0,4 us/carattere; ~3,7 s su `font.ttf`, il 47% del comando).
+      Per un run di celle da 1 colonna su una riga **senza** glifi larghi si
+      puo' scrivere un blocco di celle direttamente (il caso di `hexdump`:
+      100% ASCII). Vittoria attesa: modello ~2x, cioè `font.ttf` ~5,5 s.
+      Alternativa complementare: **chunk piu' grandi** (la mailbox di sessione
+      e' una pagina: `MAX_CHUNK` 2 KiB = un round trip ogni 2 KiB; piu' pagine
+      di shm riducono N volte il costo per write — modifica al layout di
+      `sess-proto`, non una syscall).
 
 - [ ] **Storico della shell scorrevole (`Shift+PgUp`)** (disegno in ADR-0101
       appendice, non implementato): `view: usize` in `term::Grid` (offset in

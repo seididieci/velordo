@@ -214,26 +214,43 @@ pub(crate) fn cmd_wc(args: &[&str]) -> i64 {
     0
 }
 
-fn push_hex_byte(s: &mut String, b: u8) {
-    s.push(civis::hex::encode_nibble(b >> 4) as char);
-    s.push(civis::hex::encode_nibble(b & 0xF) as char);
-}
-
 /// Formatta `data` in righe hexdump da 16 byte, accumulando in `out` e
 /// scrivendo a blocchi da ~4 KiB. T4/bulk: una write per blocco, non per
 /// riga — il console fa un render+flush per write, e 2 write per riga
 /// significavano 2 flush dell'intera griglia per ogni riga.
+///
+/// ADR-0103: la riga si compone in un buffer di **stack** (8 di indirizzo +
+/// `": "` + 16×3 + `'\n'` = 59 byte) e si accoda con **una** `push_str`.
+/// Prima era un `push` per nibble (≈59 per riga: controllo di capacita' +
+/// scrittura, per 149 000 righe in un file da 2,4 MB). La formattazione era
+/// **2,9 s su 7,9 s** di `hexdump /font.ttf`; il resto era il terminale.
 fn hexdump_emit(data: &[u8], off: &mut usize, out: &mut String) {
+    // Tabella nibble→carattere presa da `civis::hex` (una sola fonte per il
+    // caso: minuscolo), costruita una volta per chiamata.
+    let mut nib = [0u8; 16];
+    for (i, n) in nib.iter_mut().enumerate() {
+        *n = civis::hex::encode_nibble(i as u8);
+    }
+    let mut line = [0u8; 64];
     for chunk in data.chunks(16) {
+        let mut n = 0usize;
         for shift in (0..8).rev() {
-            out.push(civis::hex::encode_nibble(((*off >> (shift * 4)) & 0xF) as u8) as char);
+            line[n] = nib[((*off >> (shift * 4)) & 0xF) as usize];
+            n += 1;
         }
-        out.push_str(": ");
+        line[n] = b':';
+        line[n + 1] = b' ';
+        n += 2;
         for &b in chunk {
-            push_hex_byte(out, b);
-            out.push(' ');
+            line[n] = nib[(b >> 4) as usize];
+            line[n + 1] = nib[(b & 0xF) as usize];
+            line[n + 2] = b' ';
+            n += 3;
         }
-        out.push('\n');
+        line[n] = b'\n';
+        n += 1;
+        // Solo cifre esadecimali, ':', ' ' e '\n': UTF-8 valido per costruzione.
+        out.push_str(unsafe { core::str::from_utf8_unchecked(&line[..n]) });
         *off += chunk.len();
         if out.len() >= 4000 {
             term::term_print(out.as_str());

@@ -686,6 +686,23 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   `Cell::default()` e non zeri (`width = 0` = continuazione, riga mai
   disegnata); il pool va svuotato al `resize` (larghezza vecchia). Prova:
   `scripts/run-qos-tests.sh` (`QOS_FILE=/font.ttf`).
+- **Micro-ottimizzazioni del percorso caldo (Q2b + Q2c, ADR-0103)**: `blend`
+  senza divisioni (`(x*257+257)>>16` **esatto** per `x <= 65025`, unit test
+  esaustivo sulla copertura: i pixel devono restare bit-identici o cambiano i
+  marker CRC) e `glyph_pixels` con il clip calcolato **una volta**
+  (`c0..c1` = span ∩ surface, niente bounds check per pixel, puntatore di riga
+  avanzato di 4 byte) e `cov == 255` scritto senza leggere il fondo;
+  `hexdump_emit` compone la riga (59 B) in stack e accoda con **una**
+  `push_str` (output byte-identico). **Risultato onesto**: `cyc/render`
+  55 815 145 → **52 029 717** (−7%), end-to-end −2,5%, client **invariato**.
+  Perche' poco: il render non e' dominato dai glifi (banda di fondo 4 MB/frame
+  ~35%, glifi ~27%, lavoro per cella ~20%) e il client non e' dominato dalla
+  formattazione (i 2,9 s di `hexdump > /dev/null` sono FS + write, non
+  formattazione). Il collo e' strutturale: `put_cp` ~0,4 us/carattere, render a
+  schermo pieno (per costruzione), IPC/FS (un round trip ogni 2 KiB di
+  mailbox) → **Q3** in `ROADMAP.md`. Trappola: non attribuire a occhio, la
+  prova divisa (`wc -c`, `> /dev/null`, comando intero) e' l'unico modo per non
+  ottimizzare il posto sbagliato.
 - **Stato e futuro**: `ROADMAP.md` (sorgente unica: tabella completate 1-57, Pianificate, Parcheggiate).
 - **Storia dettagliata**: `docs/src/14-cronologia-fasi.md` (log per fase: decisioni, bug trovati, lezioni, validazioni).
 - **Personalità POSIX separata (Fase 58, ADR-0041, chiusa)**: meccanismo
@@ -1131,7 +1148,7 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
 ./scripts/run-qos-tests.sh
 
 # Unit test host dei crate condivisi (FUORI dal gate: millisecondi, no boot)
-./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid: 251 test
+./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid, term::surface: 252 test
 
 # Test in QEMU (output seriale, esce con Ctrl-C)
 ./run.sh

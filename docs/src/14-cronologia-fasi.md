@@ -5614,9 +5614,10 @@ gli 840 B ma mette `head+i` in ogni accesso).
 (21×, 109 → 6,7 µs), console dall'~86% al **~30%** di CPU durante il flusso.
 Memoria invariata (36 righe separate + pool ≤ 2 buffer).
 
-**Dove si è spostato il collo** (prova divisa, `font.ttf`): `wc -c` (solo FS)
-0,6 s; `hexdump > /dev/null` (formattazione del client) 2,9 s; `hexdump` intero
-7,9 s. Il terminale costa ~5 s per 8,8 MB (~1,8 MB/s). Le prossime leve sono
+**Dove si è spostato il collo** (prova divisa, `font.ttf`): `wc -c` (solo FS) 0,6 s;
+`hexdump > /dev/null` 2,9 s (letto come "formattazione del client" — ADR-0103
+ha poi mostrato che dentro ci sono anche ~2 200 write su `/dev/null` e le read
+dal FS); `hexdump` intero 7,9 s. Il terminale costa ~5 s per 8,8 MB (~1,8 MB/s). Le prossime leve sono
 dichiarate in `ROADMAP.md`: **Q2b** (disegno del glifo: `blend` con tre
 divisioni per pixel e cache dell'inchiostro per `(cp, fg)`) e **Q2c**
 (formattazione nel client).
@@ -5625,3 +5626,48 @@ divisioni per pixel e cache dell'inchiostro per `(cp, fg)`) e **Q2c**
 33/33), `run-tui-tests.sh` PASS, `run-monitor-tests.sh` PASS (13 check),
 `run-desktop-tests.sh` PASS, `run-qos-tests.sh` PASS su `bg.bmp` **e**
 `font.ttf` (7 check, con il duty cycle verificato sui timestamp).
+
+## Q2b + Q2c — micro-ottimizzazioni del percorso caldo (ADR-0103)
+
+**Cosa si è fatto.** Due candidati suggeriti dalla misura di Q2a: il blend dei
+glifi (tre **divisioni intere** per pixel d'inchiostro) e la formattazione
+dell'`hexdump` (un `push` per nibble, ~59 per riga).
+
+- `blend()` senza divisioni: `x / 255` = `(x * 257 + 257) >> 16`, **esatto** per
+  `x ≤ 65025` (il massimo del prodotto). L'identità è verificata da un unit test
+  **esaustivo** sulla copertura (0..=255) su 7 colori incrociati: i pixel
+  alimentano i marker CRC, quindi devono restare **bit-identici**.
+- `glyph_pixels`: clip calcolato **una volta** (`c0..c1` = intersezione fra span
+  e bordo della surface), riga saltata intera se fuori dalla cella, puntatore di
+  riga avanzato di 4 byte (niente `get`/`put` bounds-checked per pixel), e
+  copertura piena (`cov == 255`) scritta **senza leggere il fondo**.
+- `hexdump_emit`: i 59 byte della riga si compongono in un `[u8; 64]` di stack e
+  si accodano con **una** `push_str` (`from_utf8_unchecked`: solo cifre, `':'`,
+  `' '`, `'\n'`). Output **byte-identico** (4 443 righe su 4 443, 0 malformate).
+
+**Il risultato, onesto.** `cyc/render` per frame **55 815 145 → 52 029 717**
+(−7%); end-to-end `font.ttf` 7 886 → **7 694 ms** (−2,5%); il client
+(`hexdump > /dev/null`) **invariato** a 2 921 ms. Meno del previsto, e la misura
+spiega perché:
+
+- il render **non è dominato dai glifi**: ~16 000 cicli per cella (3 200 celle
+  per frame) si dividono in banda di fondo 4 MB (**~35%**), glifi ~27%, lavoro
+  per cella nel renderer ~20% (il wallpaper a schermo intero si ricopia perché
+  ogni cella cambiata deve riavere il suo fondo);
+- il client **non è dominato dalla formattazione**: i 2,9 s di
+  `hexdump > /dev/null` contengono read dal FS (0,6 s) e ~2 200 write su
+  `/dev/null`. Riscrivere la formattazione non li muove di un millisecondo.
+
+**Perché**: attribuire a occhio è la trappola. La "formattazione 2,9 s" di
+ADR-0102 era in realtà un misto di IPC e FS; la prova divisa (`wc -c`,
+`> /dev/null`, comando intero) è l'unico modo per non ottimizzare il posto
+sbagliato. Le due micro-ottimizzazioni restano (meno lavoro per byte, zero
+rischio) ma il collo è **strutturale**: `put_cp` per carattere (~0,4 µs, ~3,7 s
+su `font.ttf`, 47%), render a schermo pieno (~2 s, per costruzione: quando 464
+righe passano fra due frame, tutto lo schermo è nuovo) e IPC/FS (~2,5 s, un
+round trip ogni 2 KiB di mailbox). Sono le voci di **Q3** in `ROADMAP.md`.
+
+**Verifica**: unit 252/252 (+1 test esaustivo sul blend), gate `[gate] PASS`
+(6 righe + shell 33/33), `run-tui-tests.sh` PASS (20 check),
+`run-monitor-tests.sh` PASS (13), `run-desktop-tests.sh` PASS,
+`run-qos-tests.sh` PASS su `font.ttf`.

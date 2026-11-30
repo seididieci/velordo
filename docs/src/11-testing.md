@@ -396,8 +396,10 @@ log seriale.
   (ADR-0102: lo scroll **ruota i buffer** delle righe e non copia celle — la
   prova strutturale che il costo per riga non e' piu' `(rows-1)*cols*16` byte;
   il pool ricicla i buffer dello scrollback e resta al tetto; la cronologia
-  resta in ordine attraverso rotazioni e ricicli).
-  (**251 test** in tutto;
+  resta in ordine attraverso rotazioni e ricicli), `libs/term::surface`
+  (ADR-0103: il blend senza divisioni e' **esatto** — confronto esaustivo
+  sulla copertura 0..=255 per 7 colori incrociati con la formula originale).
+  (**252 test** in tutto;
   `libs/net` ne ha 54, 23 dei quali sulla macchina a stati TCP e sul wiring, 2
   sul framing RFC 7858). Girano da una
   **directory neutra**: il `.cargo/config.toml` del repo impone

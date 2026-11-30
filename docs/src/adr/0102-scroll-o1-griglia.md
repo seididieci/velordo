@@ -117,9 +117,10 @@ Il console server è passato dall'~86% di CPU a ~30% durante il flusso.
 | `hexdump /font.ttf` (client + terminale) | 7,9 s |
 
 Quindi il terminale costa ~5 s per 8,8 MB di testo (~1,8 MB/s) e il **client**
-(formattazione nibble per nibble) è già 2,9 s: la prossima leva è là e nel
-`put_cp` per carattere, poi Q2b (disegno del glifo) quando il render torna a
-pesare.
+2,9 s. Attenzione: quel «client» è read dal FS (0,6 s) + ~2 200 write su
+`/dev/null` + formattazione; ADR-0103 ha poi mostrato che la formattazione non
+è la voce dominante. Le leve successive sono dichiarate là (`put_cp` per
+carattere, chunk più grandi).
 
 ### Niente da cambiare fuori dalla griglia
 

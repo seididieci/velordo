@@ -559,31 +559,50 @@ fn glyph_pixels(
         return;
     };
     let baseline = y as i32 + p.geom.ascent_px;
-    let ch = p.geom.cell_h;
+    let ch = p.geom.cell_h as i32;
     // Centra il bitmap dentro lo span. `start_x` e' clampato a >= 0 per
     // evitare underflow quando lo span e' piu' stretto del glifo.
     let start_x = (x as i32 + (w as i32 - bmp.w as i32) / 2).max(0);
+    // ADR-0103: il clip si calcola **una volta** (span orizzontale + bordo
+    // della surface), poi il ciclo interno non fa nessun controllo di bounds:
+    // prima ogni pixel pagava due `get`/`put` bounds-checked e tre divisioni.
+    let c0 = (x as i32 - start_x).max(0) as usize;
+    let c1 = ((x + w) as i32 - start_x)
+        .min(bmp.w as i32)
+        .min(p.width as i32 - start_x)
+        .max(0) as usize;
+    if c0 >= c1 {
+        return;
+    }
+    let stride = p.stride as usize;
+    let ptr = p.ptr;
     for r in 0..bmp.h {
-        for c in 0..bmp.w {
-            let cov = bmp.bits[r * bmp.w + c] as u32;
+        // Clip verticale alla cella: un glifo che sborda nella riga
+        // sopra/sotto verrebbe cancellato dalla banda della riga vicina e,
+        // ai margini della griglia, resterebbe come pixel orfano (shift e
+        // repaint darebbero frame diversi, T4).
+        let py = baseline + bmp.yoff + r as i32;
+        if py < y as i32 || py >= y as i32 + ch || py >= p.height as i32 {
+            continue;
+        }
+        let row = &bmp.bits[r * bmp.w + c0..r * bmp.w + c1];
+        let row_off = py as usize * stride + (start_x as usize + c0) * 4;
+        for (i, &bits) in row.iter().enumerate() {
+            let cov = bits as u32;
             if cov == 0 {
                 continue;
             }
-            let px = (start_x + c as i32) as u32;
-            let py = (baseline + bmp.yoff + r as i32) as u32;
-            if px >= x + w {
-                continue;
-            }
-            // Clip verticale alla cella: un glifo che sborda nella riga
-            // sopra/sotto verrebbe cancellato dalla banda della riga vicina
-            // e, ai margini della griglia, resterebbe come pixel orfano
-            // (shift e repaint darebbero frame diversi, T4).
-            if py < y || py >= y + ch {
-                continue;
-            }
-            let dest = unsafe { p.get(px, py) };
-            let mixed = blend(dest, fg, cov);
-            unsafe { p.put(px, py, mixed) };
+            let off = row_off + i * 4;
+            let px = unsafe { ptr.add(off) as *const u32 };
+            let dst = unsafe { ptr.add(off) as *mut u32 };
+            // Copertura piena: il blend darebbe `fg`, quindi si scrive e
+            // basta (niente lettura del fondo).
+            let v = if cov == 255 {
+                fg
+            } else {
+                blend(unsafe { core::ptr::read(px) }, fg, cov)
+            };
+            unsafe { core::ptr::write(dst, v) };
         }
     }
 }
@@ -594,16 +613,25 @@ fn cursor_block(p: &mut Pixel, x: u32, y: u32, w: u32, ch: u32, fg: u32) {
 }
 
 /// Blend lineare fra background e foreground (copertura 0..255).
+///
+/// ADR-0103: **senza divisioni**. `x / 255` si fa esatto con
+/// `(x * 257 + 257) >> 16` per ogni `x <= 65025` (= 255*255, il massimo qui):
+/// è verificato in un unit test esaustivo sulla copertura. Sotto TCG una
+/// divisione intera è emulata (decine di cicli) e qui se ne facevano **tre per
+/// pixel d'inchiostro** (~350 000 per frame in un `hexdump`).
+#[inline]
 fn blend(bg: u32, fg: u32, cov: u32) -> u32 {
-    let mut out = [0u8; 4];
-    for i in 0..3 {
-        let b = (bg >> (8 * i)) & 0xFF;
-        let f = (fg >> (8 * i)) & 0xFF;
-        let v = (b * (255 - cov) + f * cov) / 255;
-        out[i] = v as u8;
+    let inv = 255 - cov;
+    let mut out = 0u32;
+    let mut shift = 0;
+    for _ in 0..3 {
+        let b = (bg >> shift) & 0xFF;
+        let f = (fg >> shift) & 0xFF;
+        let x = b * inv + f * cov; // <= 65025
+        out |= (((x * 257 + 257) >> 16) & 0xFF) << shift;
+        shift += 8;
     }
-    out[3] = 0xFF;
-    u32::from_le_bytes(out)
+    out | 0xFF00_0000
 }
 
 /// Surface testuale: il buffer testo della VGA (0xB8000), celle 8x16.
@@ -1387,6 +1415,47 @@ mod tests {
         for y in 0..22usize {
             for x in 10..20usize {
                 assert_eq!(fb[y * 40 + x], white, "cursore pixel ({},{})", x, y);
+            }
+        }
+    }
+
+    /// ADR-0103: `x / 255` senza divisioni e' **esatto** per ogni copertura.
+    /// Il test confronta il blend nuovo con la formula originale (divisione)
+    /// su colori che coprono tutti i canali: se un solo valore cambia, i
+    /// pixel del terminale cambierebbero (e i marker CRC dei test con loro).
+    #[test]
+    fn blend_senza_divisioni_e_esatto() {
+        fn vecchio(bg: u32, fg: u32, cov: u32) -> u32 {
+            let mut out = [0u8; 4];
+            for i in 0..3 {
+                let b = (bg >> (8 * i)) & 0xFF;
+                let f = (fg >> (8 * i)) & 0xFF;
+                out[i] = ((b * (255 - cov) + f * cov) / 255) as u8;
+            }
+            out[3] = 0xFF;
+            u32::from_le_bytes(out)
+        }
+        let colori = [
+            0x0000_0000u32,
+            0x00FF_FFFF,
+            0x0011_2233,
+            0x00A0_B0C0,
+            0x007F_7F7F,
+            0x00FF_00_00,
+            0x0000_FF00,
+        ];
+        for &bg in colori.iter() {
+            for &fg in colori.iter() {
+                for cov in 0..=255u32 {
+                    assert_eq!(
+                        blend(bg, fg, cov),
+                        vecchio(bg, fg, cov),
+                        "bg={:#010x} fg={:#010x} cov={}",
+                        bg,
+                        fg,
+                        cov
+                    );
+                }
             }
         }
     }
