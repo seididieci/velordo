@@ -5671,3 +5671,59 @@ round trip ogni 2 KiB di mailbox). Sono le voci di **Q3** in `ROADMAP.md`.
 (6 righe + shell 33/33), `run-tui-tests.sh` PASS (20 check),
 `run-monitor-tests.sh` PASS (13), `run-desktop-tests.sh` PASS,
 `run-qos-tests.sh` PASS su `font.ttf`.
+
+## Q3 — Fast path del modello: il testo normale si scrive a run (ADR-0104)
+
+**La leva vera.** Dopo Q2a/Q2b/Q2c il modello era il 47% di un flusso e ogni
+carattere costava **~1 400 cicli TSC** (~0,4 µs). Il motivo, leggendo il
+percorso: **ogni** carattere passava dalla macchina degli **span** — `span_at`
+(risale le continuazioni), `clear_span` (riscrive la cella come spazio), poi la
+scrittura e due `dirty.mark` — anche quando non c'era nessuno span da pulire.
+Un `hexdump` è il caso peggiore e più comune: 59 caratteri ASCII per riga,
+nessun glifo largo.
+
+Due pezzi:
+
+1. `put_wide`: se `width == 1` **e** la cella esistente è da 1 colonna, si
+   scrive e basta (niente span, un danno). La condizione è sufficiente perché
+   la testa di un glifo largo ha `width >= 2` e una continuazione `width == 0`
+   → nessuna delle due entra nel fast path e non restano teste orfane.
+2. `Grid::put_ascii` + `Session::put_run`: un **run** di ASCII stampabile si
+   scrive in blocco con **un solo** `dirty.mark` per riga. Il run si ferma
+   **prima dell'ultima colonna**: il a-capo (e il suo `NeedScroll` + `resume`)
+   resta a `put`, che è l'unico posto dove quella macchina vive — il percorso
+   veloce non la duplica. `put_ascii` **valida prima di scrivere** (un run a
+   metà lascerebbe la riga in uno stato che il chiamante non sa).
+
+**Numeri**: `hexdump /font.ttf` **7 694 → 3 881 ms** (1,98×), `bg.bmp`
+**16 869 → 7 850 ms** (2,15×); modello per carattere ~1 400 → **~400 cicli**
+(3,5×); `cyc/model` per frame −74% (`font.ttf`) e −49% (`bg.bmp`).
+Dall'inizio di questo lavoro: `bg.bmp` **57,9 → 7,85 s** (7,4×), `font.ttf`
+**27,9 → 3,88 s** (7,2×), con la console al ~30% di CPU invece del ~100%.
+
+**Effetto collaterale che vale la pena registrare**: `cyc/scroll` è sceso da
+23 480 a 10 820 (−54%) **senza che una riga di `scroll_cells` cambiasse**. Il
+fast path tocca meno celle per carattere, quindi la riga che la rotazione
+sposta resta in cache: la **località** del modello pesa quanto il numero di
+istruzioni, e una ottimizzazione che riduce le scritture sparse paga anche su
+codice che non tocca.
+
+**Trappola (la più istruttiva della serie)**: il test di equivalenza run vs
+per-carattere era **verde e inutile**. `Session::new(cols, rows, scrollback,
+owner)` era stato chiamato con gli argomenti in ordine sbagliato: griglia da
+**0 colonne**, `put_run` rispondeva sempre `0`, e il test confrontava due
+sessioni ugualmente vuote. Lezione: nei test di equivalenza va asserita anche
+una **precondizione** (la griglia ha le colonne attese, `put_run` consuma
+davvero), o il verde non dice niente.
+
+Seconda trappola: il check del **duty cycle** ha bisogno di **due** righe di
+statistiche (ogni 64 flush); con il modello 3× più veloce un flusso da 4 s ne
+stampa una sola e il confronto temporale non ha la coppia → il test ora lo
+dichiara `n/a` invece di fallire (l'invariante resta coperta dagli unit test di
+`FrameClock` e dal check sul `gap`).
+
+**Verifica**: unit 257/257 (+3: equivalenza run/per-carattere su testo misto,
+stop prima dell'ultima colonna, run che non attraversa un ESC; +2 sul put),
+gate `[gate] PASS` (6 righe + shell 33/33), `run-tui-tests.sh` PASS (20),
+`run-monitor-tests.sh` PASS (13), `run-desktop-tests.sh` PASS,
+`run-qos-tests.sh` PASS su `bg.bmp` e `font.ttf`.

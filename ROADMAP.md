@@ -243,16 +243,35 @@ Voci con scope e vittoria dichiarati (non date).
       "formattazione" sono in gran parte read dal FS (0,6 s) e ~2 200 write su
       `/dev/null`. Resta come lavoro in meno per byte.
 
-- [ ] **Q3 — fast path ASCII nel modello** (la leva vera, misurata in
-      ADR-0103): `Session::put` chiama `span_at` + `clear_span` per **ogni**
-      carattere (~0,4 us/carattere; ~3,7 s su `font.ttf`, il 47% del comando).
-      Per un run di celle da 1 colonna su una riga **senza** glifi larghi si
-      puo' scrivere un blocco di celle direttamente (il caso di `hexdump`:
-      100% ASCII). Vittoria attesa: modello ~2x, cioè `font.ttf` ~5,5 s.
-      Alternativa complementare: **chunk piu' grandi** (la mailbox di sessione
-      e' una pagina: `MAX_CHUNK` 2 KiB = un round trip ogni 2 KiB; piu' pagine
-      di shm riducono N volte il costo per write — modifica al layout di
-      `sess-proto`, non una syscall).
+- [x] **Q3 — fast path del modello: il testo normale si scrive a run**
+      (ADR-0104, completata 2026-11-30): `put_wide` non passa piu' dalla
+      macchina degli span quando la cella e' gia' da 1 colonna (la testa di un
+      glifo largo ha `width >= 2`, una continuazione `width == 0`: il check e'
+      sufficiente) e un **run** di ASCII stampabile si scrive in blocco
+      (`Grid::put_ascii` + `Session::put_run`) con **un solo** `dirty.mark` per
+      riga; il run si ferma **prima dell'ultima colonna**, cosi' il a-capo (e
+      il suo scroll con `resume`) resta a `put` e la macchina degli stati non
+      viene duplicata. Vittoria misurata: `hexdump /font.ttf` **7 694 → 3 881
+      ms** (1,98x), `bg.bmp` **16 869 → 7 850 ms** (2,15x); modello per
+      carattere ~1 400 → **~400 cicli** (3,5x); `cyc/model` per frame −74%
+      (`font.ttf`) e −49% (`bg.bmp`). Effetto collaterale: `cyc/scroll` −54%
+      **senza toccare lo scroll** (il modello tocca meno celle, la riga resta
+      in cache). Dall'inizio del lavoro: `bg.bmp` **57,9 s → 7,85 s** (7,4x),
+      `font.ttf` **27,9 s → 3,88 s** (7,2x).
+
+- [ ] **Q4 — chunk piu' grandi nella sessione** (prossima leva, ADR-0104
+      §"cosa resta"): la mailbox di sessione e' **una pagina** (OUT 2 KiB), un
+      round trip IPC ogni 2 KiB di testo. Piu' pagine di shm (o una finestra di
+      chunk) riducono di N volte il costo per write; e' una modifica al layout
+      di `sess-proto` + `civis::sess`, **non** una syscall. Vittoria attesa:
+      `font.ttf` sotto i 2,5 s (oggi il client e' ~2 s di IPC/FS).
+
+- [ ] **Q5 — render a schermo pieno** (ADR-0103/0104): con il modello a
+      ~0,12 us/carattere il flusso e' meta' render (`cyc/render` ~49 M/frame su
+      `bg.bmp`): banda di fondo 4 MB/frame (~35%), glifi ~27%, lavoro per cella
+      ~20%. Leve: fondo uniforme quando il wallpaper lo permette, `gap` piu'
+      largo (meno frame, meno fluido), o un blit della banda ristretto alle
+      colonne con inchiostro.
 
 - [ ] **Storico della shell scorrevole (`Shift+PgUp`)** (disegno in ADR-0101
       appendice, non implementato): `view: usize` in `term::Grid` (offset in

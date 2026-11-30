@@ -272,6 +272,51 @@ impl Session {
         self.pending = cps;
     }
 
+    /// Scrive un **run** di ASCII stampabile (0x20..=0x7E) come celle da 1
+    /// colonna, con un solo `dirty.mark` per riga (Q3, ADR-0104). Ritorna
+    /// quanti codepoint ha consumato.
+    ///
+    /// `0` = non applicabile — ESC in corso, azione di scroll pendente,
+    /// carattere di controllo, glifo largo davanti, riga piena o ultima
+    /// colonna — e il chiamante usa [`Session::put`], che copre tutti quei
+    /// casi. Il run si ferma **prima dell'ultima colonna**: il a-capo (con il
+    /// suo eventuale scroll) resta a `put` e alla sua macchina `resume`, cosi'
+    /// il percorso veloce non ne duplica la logica.
+    ///
+    /// Per l'ASCII `advance` e' 1 per costruzione: il font del terminale e'
+    /// monospazio e `Font::glyph_width_cells` risponde 1 sotto 0x80 (fast path
+    /// di ADR-0101).
+    pub fn put_run(&mut self, cps: &[u32]) -> usize {
+        if cps.is_empty() || self.esc != 0 || !matches!(self.resume, Resume::None) {
+            return 0;
+        }
+        let cols = self.grid.cols();
+        if cols < 2 {
+            return 0;
+        }
+        let (col, row) = self.grid.cursor;
+        if col >= cols {
+            return 0;
+        }
+        let room = cols - 1 - col; // mai l'ultima colonna
+        let n = cps.len().min(room);
+        if n == 0 {
+            return 0;
+        }
+        let mut k = 0;
+        while k < n && (0x20..=0x7E).contains(&cps[k]) {
+            k += 1;
+        }
+        if k == 0 {
+            return 0;
+        }
+        if !self.grid.put_ascii(col, row, &cps[..k], self.fg, self.bg) {
+            return 0;
+        }
+        self.grid.cursor = (col + k, row);
+        k
+    }
+
     /// Processa un codepoint. `advance` = celle occupate dal glifo (1 per un
     /// carattere normale, `font.glyph_width_cells` per le icone larghe).
     ///
@@ -1117,6 +1162,78 @@ impl Sessions {
 mod tests {
     use super::*;
     use alloc::string::String;
+
+    /// Feed di una stringa (ASCII) **con il run veloce**, come fa la console
+    /// (Q3, ADR-0104): run di testo, `put` per tutto il resto.
+    fn feed_run(s: &mut Session, text: &str) {
+        let mut cps = s.decode(text.as_bytes());
+        let mut i = 0usize;
+        while i < cps.len() {
+            let n = s.put_run(&cps[i..]);
+            if n > 0 {
+                i += n;
+                continue;
+            }
+            loop {
+                match s.put(cps[i], 1) {
+                    Step::Done => break,
+                    Step::NeedScroll => s.grid.scroll_up(),
+                }
+            }
+            i += 1;
+        }
+        s.give_pending(cps);
+    }
+
+    /// Il run veloce produce **lo stesso modello** del percorso per-carattere,
+    /// su testo misto (righe, controlli, UTF-8, glifi larghi, a capo).
+    #[test]
+    fn put_run_equivale_a_put_per_carattere() {
+        let testi = [
+            "ciao mondo",
+            "prima riga\nseconda riga\nterza",
+            "tab\there\r\nritorno",
+            "accenti: àèìòù 🚀 fine",
+            &"x".repeat(300),
+            "riga lunghissima senza a capo che deve andare a capo da sola e continuare",
+        ];
+        for t in testi.iter() {
+            let mut a = Session::new(12, 4, 100, None);
+            let mut b = Session::new(12, 4, 100, None);
+            feed(&mut a, t);
+            feed_run(&mut b, t);
+            let (mut ba, mut bb) = ([0u8; 512], [0u8; 512]);
+            let (na, _) = a.dump_text(&mut ba);
+            let (nb, _) = b.dump_text(&mut bb);
+            assert_eq!(na, nb, "testo: {:?}", t);
+            assert_eq!(&ba[..na], &bb[..nb], "testo: {:?}", t);
+            assert_eq!(a.grid.cursor, b.grid.cursor, "cursore: {:?}", t);
+            assert_eq!(a.grid.text_crc(), b.grid.text_crc(), "crc: {:?}", t);
+        }
+    }
+
+    /// Il run si ferma **prima dell'ultima colonna**: il a-capo (e il suo
+    /// scroll) resta a `put`, che lo gestisce con `resume`.
+    #[test]
+    fn put_run_si_ferma_prima_dell_ultima_colonna() {
+        let mut s = Session::new(4, 2, 100, None);
+        let riga = ['a' as u32, 'b' as u32, 'c' as u32, 'd' as u32];
+        let n = s.put_run(&riga);
+        assert_eq!(n, 3, "ha scritto 3 delle 4 colonne");
+        assert_eq!(s.grid.cursor, (3, 0));
+        assert_eq!(s.put_run(&['e' as u32]), 0, "ultima colonna: a `put`");
+        assert!(matches!(s.put('e' as u32, 1), Step::Done));
+        assert_eq!(s.grid.cursor, (0, 1), "a capo fatto da `put`");
+    }
+
+    /// Il run non attraversa un ESC in corso (CSI a meta'): si ferma e il
+    /// resto lo digerisce `put`.
+    #[test]
+    fn put_run_non_attraversa_un_escape() {
+        let mut s = Session::new(8, 2, 100, None);
+        s.put(0x1B, 1);
+        assert_eq!(s.put_run(&['[' as u32, '1' as u32]), 0, "ESC in corso");
+    }
 
     /// Feed di una stringa (ASCII) nella sessione, scrollando il modello come
     /// farebbe la console (qui senza pixel).

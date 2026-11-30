@@ -711,11 +711,27 @@ impl Term {
             }
             None => return,
         };
-        // `drain` svuota il buffer riusandone la capacita': i codepoint
-        // processati NON devono restare nel buffer (il feed successivo li
+        // `give_pending` (sotto) svuota il buffer riusandone la capacita': i
+        // codepoint processati NON devono restare (il feed successivo li
         // rielaborerebbe, ripetendo gli a-capo e facendo scorrere la griglia).
-        for cp in cps.drain(..) {
-            self.put_cp(idx, cp);
+        //
+        // Q3 (ADR-0104): un **run** di ASCII stampabile si scrive in blocco —
+        // una chiamata e un `dirty` per riga invece di `span_at` + `clear_span`
+        // + due marcature per carattere. Il run si ferma davanti a qualunque
+        // cosa non sia testo normale (controlli, ESC, glifi larghi, ultima
+        // colonna) e il resto torna a `put_cp`.
+        let mut i = 0usize;
+        while i < cps.len() {
+            let run = match self.sessions.get_mut(idx) {
+                Some(s) => s.put_run(&cps[i..]),
+                None => 0,
+            };
+            if run > 0 {
+                i += run;
+                continue;
+            }
+            self.put_cp(idx, cps[i]);
+            i += 1;
         }
         if let Some(s) = self.sessions.get_mut(idx) {
             s.bulk_feed = false;

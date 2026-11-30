@@ -319,6 +319,33 @@ impl Grid {
         }
         let width = width.max(1).min(self.cols - col);
 
+        // Q3 (ADR-0104): **caso normale** — una cella da 1 colonna sopra una
+        // cella da 1 colonna. Non c'e' nessuno span da pulire, quindi si
+        // scrive e basta. Prima ogni carattere di un flusso pagava
+        // `span_at` + `clear_span` + due `dirty.mark`: ~1 660 cicli TSC per
+        // carattere, il 47% di un `hexdump` (misurato).
+        //
+        // La condizione `width == 1` sulla cella **esistente** e' sufficiente:
+        // la testa di un glifo largo ha `width >= 2` e una continuazione ha
+        // `width == 0`, quindi nessuna delle due passa di qui (e non si
+        // lasciano teste orfane).
+        if width == 1 {
+            let lead = Cell {
+                cp,
+                fg,
+                bg,
+                width: 1,
+            };
+            let line = &mut self.lines[row];
+            if line[col].width == 1 {
+                if line[col] != lead {
+                    line[col] = lead;
+                    self.dirty.mark(col, row);
+                }
+                return;
+            }
+        }
+
         // 1) Via gli span sovrapposti (teste e continuazioni che cadono
         //    nella zona che stiamo per scrivere).
         let mut c = col;
@@ -354,6 +381,47 @@ impl Grid {
                 self.dirty.mark(col + k, row);
             }
         }
+    }
+
+    /// Scrive `cps` come celle da **1 colonna** a partire da (col,row), tutte
+    /// sulla stessa riga, con **un solo** `dirty.mark` per riga (Q3,
+    /// ADR-0104). E' il percorso veloce del testo normale: un `hexdump` sono
+    /// 59 caratteri ASCII per riga e ogni carattere pagava la propria
+    /// marcatura di danno.
+    ///
+    /// `false` = una delle celle di destinazione **non** e' da 1 colonna
+    /// (testa di un glifo largo o sua continuazione): non si scrive niente e
+    /// il chiamante ripiega su `put_wide`, che ripulisce lo span.
+    pub fn put_ascii(&mut self, col: usize, row: usize, cps: &[u32], fg: u32, bg: u32) -> bool {
+        if row >= self.rows || col >= self.cols {
+            return false;
+        }
+        let n = cps.len().min(self.cols - col);
+        if n == 0 {
+            return false;
+        }
+        let line = &mut self.lines[row];
+        // Prima si controlla, poi si scrive: un run a meta' lascerebbe la
+        // riga in uno stato che il chiamante non sa.
+        for i in 0..n {
+            if line[col + i].width != 1 {
+                return false;
+            }
+        }
+        for (i, &cp) in cps[..n].iter().enumerate() {
+            let cell = Cell {
+                cp,
+                fg,
+                bg,
+                width: 1,
+            };
+            if line[col + i] != cell {
+                line[col + i] = cell;
+            }
+        }
+        self.dirty.mark(col, row);
+        self.dirty.mark(col + n - 1, row);
+        true
     }
 
     /// Lo span che contiene la cella (col,row): `(testa, celle occupate)`.
@@ -1387,6 +1455,52 @@ mod tests {
         for line in g.lines.iter().chain(g.scrollback.iter().map(|r| &r.cells)) {
             assert_eq!(line.len(), 3, "ogni riga ha la larghezza della griglia");
         }
+    }
+
+    // ── Fast path del put (Q3, ADR-0104) ─────────────────────────────
+
+    /// Il caso normale (cella da 1 colonna sopra una cella da 1 colonna)
+    /// tocca **solo** la cella scritta: nessuno span da pulire, un solo
+    /// `dirty.mark`. E' la ragione per cui il flusso non paga piu'
+    /// `span_at`+`clear_span` per ogni carattere.
+    #[test]
+    fn il_put_normale_tocca_solo_la_cella_scritta() {
+        let mut g = Grid::new(6, 2);
+        g.put(0, 0, 'a' as u32, 0xF0F0F0FF, 0);
+        g.put(2, 0, 'b' as u32, 0xF0F0F0FF, 0);
+        let _ = g.take_dirty();
+        g.put(1, 0, 'c' as u32, 0xF0F0F0FF, 0);
+        let d = g.take_dirty();
+        assert!(d.any);
+        assert_eq!(
+            (d.min_col, d.max_col, d.min_row, d.max_row),
+            (1, 1, 0, 0),
+            "una cella, una sola"
+        );
+        // Riscrivere lo stesso contenuto non sporca niente.
+        g.put(1, 0, 'c' as u32, 0xF0F0F0FF, 0);
+        assert!(!g.take_dirty().any, "contenuto identico = nessun danno");
+    }
+
+    /// Scrivere **sopra un glifo largo** deve ancora ripulire lo span intero
+    /// (testa o continuazione): il fast path non si applica (`width != 1`) e
+    /// non restano mezze icone.
+    #[test]
+    fn il_put_sopra_un_glifo_largo_ripulisce_lo_span() {
+        let mut g = Grid::new(6, 1);
+        g.put_wide(1, 0, 'W' as u32, 2, 0xF0F0F0FF, 0);
+        assert_eq!((g.cell(1, 0).width, g.cell(2, 0).width), (2, 0));
+        // Sopra la **continuazione**: sparisce tutto lo span.
+        g.put(2, 0, 'x' as u32, 0xF0F0F0FF, 0);
+        assert_eq!(g.cell(1, 0).width, 1, "la testa e' tornata una cella");
+        assert_eq!(g.cell(1, 0).cp, b' ' as u32, "la testa e' vuota");
+        assert_eq!(g.cell(2, 0).cp, 'x' as u32);
+        // Sopra la **testa**: sparisce la continuazione.
+        g.put_wide(3, 0, 'Y' as u32, 2, 0xF0F0F0FF, 0);
+        g.put(3, 0, 'z' as u32, 0xF0F0F0FF, 0);
+        assert_eq!(g.cell(4, 0).width, 1, "la continuazione e' stata ripulita");
+        assert_eq!(g.cell(4, 0).cp, b' ' as u32);
+        assert_eq!(g.cell(3, 0).cp, 'z' as u32);
     }
 
     /// La cronologia resta **in ordine** attraverso rotazioni e ricicli.

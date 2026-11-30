@@ -332,7 +332,13 @@ slack = (t1 - t0) * 100.0 - (frames - 1) * gap   # tick di margine
 print(1 if frames > 0 and slack >= 0 else 0)
 PY2
 )"
-    if [ "$DUTY" = "1" ]; then ok=1; else ok=0; fi
+    # `-1` = una sola riga di statistiche (flusso cosi' corto da non
+    # raggiungere i 64 flush due volte): l'invariante e' coperta dagli unit
+    # test di `FrameClock` e dal check sul `gap`, qui non c'e' la coppia.
+    if [ "$DUTY" = "-1" ]; then
+        echo "[qos] duty cycle: n/a (una sola riga di stats: flusso corto)"
+    fi
+    if [ "$DUTY" = "1" ] || [ "$DUTY" = "-1" ]; then ok=1; else ok=0; fi
     check "duty cycle rispettato (fra due stats: >= renders x gap tick)" "$ok"
 fi
 

@@ -703,6 +703,24 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   mailbox) → **Q3** in `ROADMAP.md`. Trappola: non attribuire a occhio, la
   prova divisa (`wc -c`, `> /dev/null`, comando intero) e' l'unico modo per non
   ottimizzare il posto sbagliato.
+- **Fast path del modello (Q3, ADR-0104)**: il testo normale si scrive a
+  **run**. `put_wide` non passa piu' dalla macchina degli span quando la cella
+  e' gia' da 1 colonna (testa di glifo largo `width >= 2`, continuazione
+  `width == 0`: il check e' sufficiente), e `Grid::put_ascii` +
+  `Session::put_run` scrivono un run di ASCII stampabile con **un solo**
+  `dirty.mark` per riga. Il run si ferma **prima dell'ultima colonna**: il
+  a-capo (e il suo `NeedScroll` + `resume`) resta a `put`, la macchina degli
+  stati non si duplica; `put_ascii` **valida prima di scrivere**. Numeri:
+  `hexdump /font.ttf` 7 694 → **3 881 ms** (1,98x), `bg.bmp` 16 869 →
+  **7 850 ms** (2,15x), modello per carattere ~1 400 → **~400 cicli**;
+  dall'inizio `bg.bmp` 57,9 → 7,85 s (7,4x). Effetto collaterale: `cyc/scroll`
+  −54% **senza toccare lo scroll** (meno celle toccate = riga in cache: la
+  localita' conta quanto le istruzioni). **Trappola**: il test di equivalenza
+  era verde e inutile — `Session::new(cols, rows, scrollback, owner)` chiamato
+  con gli argomenti sbagliati dava **0 colonne**, `put_run` rispondeva sempre 0
+  e confrontava due sessioni vuote: nei test di equivalenza asserire una
+  **precondizione**. Leva successiva: **Q4** (chunk > 2 KiB) e **Q5** (render),
+  in `ROADMAP.md`.
 - **Stato e futuro**: `ROADMAP.md` (sorgente unica: tabella completate 1-57, Pianificate, Parcheggiate).
 - **Storia dettagliata**: `docs/src/14-cronologia-fasi.md` (log per fase: decisioni, bug trovati, lezioni, validazioni).
 - **Personalità POSIX separata (Fase 58, ADR-0041, chiusa)**: meccanismo
@@ -1148,7 +1166,7 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
 ./scripts/run-qos-tests.sh
 
 # Unit test host dei crate condivisi (FUORI dal gate: millisecondi, no boot)
-./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid, term::surface: 252 test
+./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid, term::surface: 257 test
 
 # Test in QEMU (output seriale, esce con Ctrl-C)
 ./run.sh
