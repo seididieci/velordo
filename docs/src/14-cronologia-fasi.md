@@ -5817,3 +5817,80 @@ componenti.
 
 **Verifica**: unit 283/283, `run-monitor-tests.sh` PASS (15), `run-tui-tests.sh`
 PASS (20), gate `[gate] PASS` (6 righe + 33/33 della shell).
+
+## G1.1 — Monitor: layout pixel-perfect, card opache, barra segmentata, MEM/60s (ADR-0106 addendum)
+
+**Da dove nasce.** Il restyle del monitor (commit `cb97d20`) era stato accettato
+ma il layout non corrispondeva alla reference: le card avevano il fondo
+traslucido che lasciava intravedere il wallpaper dentro, il bordo inferiore
+spariva (il meter lo copriva), lo sparkline del titolo e l'heatstrip della RAM
+erano ridondanti e senza etichetta, e il grafico non aveva un fondo scala (asse
+= massimo campione, quindi 34% sembrava 100%).
+
+**Le decisioni.** (1) `TH.card` diventa **opaco** (`#121622`, alpha 0xFF): il
+wallpaper sta **intorno** alle card, non dentro. `PANEL_ALPHA` (0xF0) resta
+solo come valore documentato per una GUI futura: nella TUI il bg di cella
+traslucido non viaggia nell'SGR a 24 bit. (2) Layout: riga 0 header opaco con
+titolo, tabs `1 cpu 2 mem 3 proc` e orario/uptime; riga 1 spazio (pagina
+visibile); righe 2..10 due card affiancate (CPU ~60%, MEM ~40%); riga 11..N-2
+tabella PROC a tutta larghezza; riga N-1 footer opaco con shortcut. (3) Sotto-
+toppe clippate a `card.inset(2)` (`PxRect::intersect` in `geom.rs`) per non
+toccare bordo/angoli: il meter sta sulla penultima riga interna, non sull'ultima.
+(4) Sparkline CPU rimossa (un solo core); heatstrip RAM rimossa (una sola barra
+per card); MEM ha una barra segmentata usata/libera sull'ultima riga interna.
+(5) `Chart` e `Sparkline` usano sempre `.with_max(1000)` per le percentuali.
+
+**Tabella PROC.** Colonne `PID NAME CPU% MEM/60s RES`: barre CPU per riga
+(confermate), **sparkline MEM/60s per processo** (toppa di 1 riga, storia
+memoria permille, `with_max(1000)`) e valore `RES` a destra.
+
+**Verifica**: unit 287/287 (+7 in `geom.rs` per `PxRect::intersect`),
+`run-monitor-tests.sh` **21/21** (6 check nuovi: pagina visibile, card opache,
+bordi inferiori interi, header opaco, barra MEM visibile, gauge MEM dipinto),
+`run-tui-tests.sh` PASS, gate invariato. Framebuffer misurato: card `#121622`
+uniforme dentro, bordo inferiore continuo su entrambe le card, barra MEM alla
+riga attesa senza scorrimento.
+
+## G1.2 — Card: bordo grafico + titolo sulla stessa riga (`card_frame`)
+
+**Da dove nasce.** Il bordo della card era disegnato con `round` + `border`
+verso l'interno, al limite esterno della cella: sembrava un rettangolo
+appoggiato sul bordo della cella, senza padding. Il titolo stava su una riga
+interna, non sul bordo.
+
+**Le decisioni.** (1) `pictura::Canvas::stroke_centered` disegna un bordo
+grafico; (2) `formae::widget::card_frame(t, r, title, value, align, th,
+focused)` disegna **insieme** riempimento opaco, bordo grafico e titolo
+**sulla stessa riga del bordo superiore** (`TitleAlign::{Left,Center,Right}`),
+con il valore a destra; ritorna il rect interno dove l'app disegna il
+contenuto; (3) `PatchTarget::cells_mut` permette a una tabella di scrivere
+celle con stili diversi dentro la toppa della card.
+
+**La geometria (variante A).** Il bordo non e' al limite esterno della cella
+ma **a metà della cella di confine**: bordo sinistro a `r.x + cell_w/2`, bordo
+superiore a `r.y + 1.5*cell_h - 2` (centro della cella 1, 2 px in alto per
+centrare il glifo), bordo inferiore a `r.y + h - cell_h/2`. Il titolo sta
+nella **cella 2** e il valore a **due celle dal bordo destro**; la linea
+superiore e' disegnata **in segmenti**, con un buco che va da **una cella
+prima** del testo a **una cella dopo**: la linea non tocca mai i glifi (la `C`
+e il `1` restano staccati di una cella). Per il valore il buco e' clampato a
+`bx1 - cell_w/2`, cosi' resta mezza cella di linea che chiude l'angolo in
+alto a destra (simmetrica a sinistra). I bordi laterali vanno da `by0_top` a
+`by1-1` (angoli chiusi, sovrapposti alle linee orizzontali). Il contenuto
+parte dalla cella 2. Cosi' c'e' padding esterno (mezza cella) e interno
+(mezza cella), e il titolo e' **otticamente** sulla linea.
+
+**La trappola (doppia).** Il primo giro ritornava il rect interno a `r.y + 2`:
+il sottotitolo della CPU finiva **nella stessa cella del titolo**, lo
+sovrascriveva e copriva il bordo superiore (visto sullo screenshot: nessun
+`CPU`, nessuna linea sopra). Poi il titolo restava 11 px sotto la linea
+perche' la linea era al top della cella e il glifo centrato. Il secondo giro
+ha messo la linea al centro della cella del titolo, ma con bg trasparente la
+linea **tagliava** i glifi (la `C` di `CPU`, il `1.0%`). Fix definitivo:
+bordo a metà cella + titolo nella cella 2 + linea in segmenti con buco.
+
+**Verifica**: unit host 291 (+2 pictura per `stroke_centered`, +2 formae per
+`card_frame`), `run-monitor-tests.sh` 21/21 (grafico mosso > 10 px: con la
+scala fissa 0-1000 il grafico e' piu' piatto ma corretto), `run-tui-tests.sh`
+PASS, gate invariato.
+

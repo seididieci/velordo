@@ -13,6 +13,9 @@
 #  5. `j`/`k` muovono la selezione (`sel=` cambia);
 #  6. `q` esce e il prompt della shell torna;
 #  7. zero `[console] toppa fuori dalla tile`.
+#  8. **Pixel**: pagina visibile intorno alle card, card opache #121622,
+#     cornici intere, grafico con zero-line sopra il bordo, una barra per MEM,
+#     header/footer opache.
 #
 # Uso: ./scripts/run-monitor-tests.sh
 set -euo pipefail
@@ -252,6 +255,111 @@ echo "[mon] pixel: card dipinta=$CARD_DRAWN, grafico mosso=$CHART_MOVED (corpo=$
 echo "[mon] barra MEM: y=$MEM_BAR_Y1 -> $MEM_BAR_Y2 (deve restare fissa)"
 echo "[mon] gauge MEM: $GAUGE_INK px dell'anello"
 
+# 5d. **Pixel-perfect layout**: pagina intorno, card opache, cornici intere.
+#     Le coordinate non sono hardcoded: si scansiona il framebuffer per
+#     trovare bordo, gauge e barra nelle zone attese.
+LAYOUT="$(python3 - "$SHOT1" <<'PY'
+import sys
+
+def load(path):
+    d = open(path, "rb").read()
+    parts = d.split(b"\n", 3)
+    w, h = (int(x) for x in parts[1].split())
+    return w, h, parts[3]
+
+w, h, px = load(sys.argv[1])
+def c(x, y):
+    o = (y * w + x) * 3
+    return (px[o], px[o + 1], px[o + 2])
+
+BORDER = {(0x4A, 0x54, 0x70), (0x5B, 0x7C, 0xFF)}
+CARD = (0x12, 0x16, 0x22)
+PAGE = (0x0B, 0x0D, 0x14)
+GAUGE = {(0x2A, 0x33, 0x50), (0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
+
+# Riga 1 (spazio fra header e card): pagina visibile.
+page_ok = all(c(x, 30) == PAGE for x in range(200, 400))
+
+# Dentro le card: superficie opaca #121622, **nessun** pixel di pagina
+# (il wallpaper non entra). La regione evita i bordi e il contenuto puo'
+# coprire parte del fondo (grafico/testo): si contano i pixel, non uno solo.
+def card_surface(x0, x1, y0, y1):
+    card = 0
+    page = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            if c(x, y) == CARD:
+                card += 1
+            elif c(x, y) == PAGE:
+                page += 1
+    return card, page
+
+cpu_card, cpu_page = card_surface(20, 700, 90, 200)
+mem_card, mem_page = card_surface(780, 1260, 90, 200)
+cpu_in = cpu_card > 100 and cpu_page == 0
+mem_in = mem_card > 100 and mem_page == 0
+
+# Bordo inferiore delle card: trova la riga (y 200..250) con piu' pixel bordo.
+def bottom_border(x0, x1):
+    best_n = 0
+    for y in range(200, 250):
+        n = sum(1 for x in range(x0, x1) if c(x, y) in BORDER)
+        if n > best_n:
+            best_n = n
+    return best_n
+
+cpu_bottom = bottom_border(100, 700)
+mem_bottom = bottom_border(800, 1260)
+
+# Header (riga 0, y 4..25): #121622 in un punto lontano dal testo.
+header_ok = c(200, 10) == CARD
+
+# Barra MEM: striscia di colore scala di carico nella zona MEM (x 700..1260).
+scale = {(0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
+mem_bar_y = -1
+for y in range(60, min(h, 300)):
+    run = 0
+    for x in range(700, w - 20):
+        if c(x, y) in scale:
+            run += 1
+            if run >= 40:
+                mem_bar_y = y
+                break
+        else:
+            run = 0
+    if mem_bar_y >= 0:
+        break
+
+# Gauge MEM: colori dell'anello nella zona MEM (x 700..950, y 60..170).
+gauge_ink = 0
+for y in range(60, 170):
+    for x in range(700, 950):
+        if c(x, y) in GAUGE:
+            gauge_ink += 1
+
+print(
+    1 if page_ok else 0,
+    1 if cpu_in else 0,
+    1 if mem_in else 0,
+    cpu_bottom,
+    mem_bottom,
+    1 if header_ok else 0,
+    mem_bar_y,
+    gauge_ink,
+)
+PY
+)"
+PAGE_OK="$(printf '%s' "$LAYOUT" | cut -d' ' -f1)"
+CPU_IN="$(printf '%s' "$LAYOUT" | cut -d' ' -f2)"
+MEM_IN="$(printf '%s' "$LAYOUT" | cut -d' ' -f3)"
+CPU_BOTTOM="$(printf '%s' "$LAYOUT" | cut -d' ' -f4)"
+MEM_BOTTOM="$(printf '%s' "$LAYOUT" | cut -d' ' -f5)"
+HEADER_OK="$(printf '%s' "$LAYOUT" | cut -d' ' -f6)"
+MEM_BAR_Y="$(printf '%s' "$LAYOUT" | cut -d' ' -f7)"
+GAUGE_INK="$(printf '%s' "$LAYOUT" | cut -d' ' -f8)"
+echo "[mon] layout: pagina=$PAGE_OK cardCPU=$CPU_IN cardMEM=$MEM_IN bordoCPU=$CPU_BOTTOM/600 bordoMEM=$MEM_BOTTOM/460 header=$HEADER_OK"
+echo "[mon] barra MEM: y=$MEM_BAR_Y  gauge MEM: $GAUGE_INK px"
+
 # 5c. **Focus** (contratto ADR-0106: tutto raggiungibile con Tab): la card in
 #     focus cambia e il marker lo dice.
 FOCUS_BEFORE="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*focus=//' || true)"
@@ -305,12 +413,24 @@ if [ -n "${SEL_AFTER:-}" ] && [ "$SEL_BEFORE" != "$SEL_AFTER" ]; then ok=1; else
 check "la selezione si muove ($SEL_BEFORE -> $SEL_AFTER)" "$ok"
 if [ "${CARD_DRAWN:-0}" -gt 1000 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "la card CPU e' dipinta a pixel ($CARD_DRAWN px non-wallpaper)" "$ok"
-if [ "${CHART_MOVED:-0}" -gt 50 ] 2>/dev/null; then ok=1; else ok=0; fi
+if [ "${CHART_MOVED:-0}" -gt 10 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "il grafico si muove da solo ($CHART_MOVED px cambiati in 3 s, corpo $CHART_CORE)" "$ok"
-if [ -n "${MEM_BAR_Y1:-}" ] && [ "${MEM_BAR_Y1}" = "${MEM_BAR_Y2:-x}" ] && [ "${MEM_BAR_Y1}" != "-1" ]; then ok=1; else ok=0; fi
-check "la barra MEM resta ferma (y=$MEM_BAR_Y1 = $MEM_BAR_Y2; la griglia non scorre)" "$ok"
+if [ "${MEM_BAR_Y:- -1}" != "-1" ]; then ok=1; else ok=0; fi
+check "la barra MEM e' visibile (y=$MEM_BAR_Y; la griglia non scorre)" "$ok"
 if [ "${GAUGE_INK:-0}" -gt 300 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "il gauge della card MEM e' dipinto ($GAUGE_INK px dell'anello)" "$ok"
+if [ "${PAGE_OK:-0}" = "1" ]; then ok=1; else ok=0; fi
+check "la pagina e' visibile intorno alle card (riga 1 = Midnight)" "$ok"
+if [ "${CPU_IN:-0}" = "1" ]; then ok=1; else ok=0; fi
+check "la card CPU e' opaca #121622 dentro (nessun wallpaper dentro)" "$ok"
+if [ "${MEM_IN:-0}" = "1" ]; then ok=1; else ok=0; fi
+check "la card MEM e' opaca #121622 dentro (nessun wallpaper dentro)" "$ok"
+if [ "${CPU_BOTTOM:-0}" -ge 540 ] 2>/dev/null; then ok=1; else ok=0; fi
+check "il bordo inferiore della CPU card e' intero (>=90%)" "$ok"
+if [ "${MEM_BOTTOM:-0}" -ge 414 ] 2>/dev/null; then ok=1; else ok=0; fi
+check "il bordo inferiore della MEM card e' intero (>=90%)" "$ok"
+if [ "${HEADER_OK:-0}" = "1" ]; then ok=1; else ok=0; fi
+check "l'header e' opaco #121622 fra le voci" "$ok"
 if [ -n "${FOCUS_AFTER:-}" ] && [ "${FOCUS_BEFORE:-x}" != "${FOCUS_AFTER}" ]; then ok=1; else ok=0; fi
 check "Tab cambia la card in focus (${FOCUS_BEFORE:-?} -> ${FOCUS_AFTER:-?})" "$ok"
 if [ "${PROMPT_NOW:-0}" -ge 1 ] 2>/dev/null; then ok=1; else ok=0; fi

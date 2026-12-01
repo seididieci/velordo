@@ -142,6 +142,12 @@ impl PatchTarget<'_> {
         self.cells
     }
 
+    /// La tela a celle, **mutabile**: per chi deve scrivere celle con stili
+    /// diversi (una tabella dentro una card) mentre disegna la toppa.
+    pub fn cells_mut(&mut self) -> &mut Cells {
+        self.cells
+    }
+
     /// Rette un rect assoluto alla superficie locale della toppa. Un rect
     /// gia' locale (x=0) e' invariante; un rect fuori dalla toppa viene
     /// clippato a zero dal chiamante (`Canvas` clippa gia' ai bordi).

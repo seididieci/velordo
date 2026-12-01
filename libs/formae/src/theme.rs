@@ -78,8 +78,11 @@ pub struct Theme {
     pub page: Color,
     /// Superficie di un pannello opaco (dialoghi, finestre flottanti).
     pub surface: Color,
-    /// Superficie di una card: `surface` **traslucida**, perche' una card del
-    /// monitor e' un overlay sul wallpaper (ADR-0100), non un pannello pieno.
+    /// Superficie di una card: `surface` **opaco**. Nella TUI una card e' una
+    /// superficie che copre la pagina (wallpaper): il bg di cella traslucido
+    /// non viaggia nell'SGR a 24 bit (`tabula::push_sgr` manda solo 24 bit di
+    /// bg), quindi una "card trasparente" via celle non esiste — o si lascia
+    /// la pagina (wallpaper visibile) o si mette una toppa opaca.
     pub card: Color,
     /// Testo principale.
     pub text: Color,
@@ -120,17 +123,16 @@ impl Theme {
     pub const LEVEL_WARN: u32 = 600;
     pub const LEVEL_CRIT: u32 = 850;
 
-    /// L'opacita' di una card: ~94%. Traslucido quel tanto che basta a far
-    /// intravedere il wallpaper attenuato; con la palette GTUI a 84% le forme
-    /// chiare del logo si leggevano **dentro** le card e la dashboard
-    /// perdeva contrasto (il numero basso era il residuo: `16%` di wallpaper).
+    /// L'opacita' di una card: ~94%. Usata solo in una futura GUI pixel;
+    /// nella TUI `card` e' opaco perche' il bg di cella traslucido non
+    /// viaggia nell'SGR a 24 bit.
     pub const PANEL_ALPHA: u8 = 0xF0;
 
     /// Il tema della reference GTUI.
     pub const GTUI: Theme = Theme {
         page: rgb(0x0B, 0x0D, 0x14),    // Midnight: fondo (= default del terminale)
         surface: rgb(0x12, 0x16, 0x22), // Deep Slate: pannelli
-        card: with_alpha(rgb(0x12, 0x16, 0x22), Theme::PANEL_ALPHA),
+        card: rgb(0x12, 0x16, 0x22), // Deep Slate: superficie opaca
         text: rgb(0xE8, 0xEB, 0xF2), // Ice
         dim: rgb(0x8D, 0x96, 0xA8),  // Slate
         border: rgb(0x4A, 0x54, 0x70),
@@ -242,8 +244,8 @@ mod tests {
         assert_eq!(parts(th.text_accent), (0x8F, 0xA6, 0xFF));
         assert_eq!(parts(th.text_accent2), (0xB1, 0x97, 0xFC));
         assert_eq!(parts(th.text_accent3), (0xDA, 0x9A, 0xFF));
-        // La card e' la superficie traslucida (overlay sul wallpaper).
-        assert_eq!(pictura::alpha(th.card), Theme::PANEL_ALPHA);
+        // La card e' la superficie opaca (#121622).
+        assert_eq!(pictura::alpha(th.card), 0xFF);
         assert_eq!(th.card & 0x00FF_FFFF, th.surface & 0x00FF_FFFF);
         // Il nome storico e' lo stesso tema.
         assert_eq!(Theme::NIGHT.accent, th.accent);

@@ -38,7 +38,7 @@ controlli. Va recepita **nei componenti**, non ricopiata nelle app.
 |---|---|---|
 | `page` | `#0B0D14` Midnight | fondo superficie (= default del terminale) |
 | `surface` | `#121622` Deep Slate | pannelli/dialoghi opachi |
-| `card` | `surface` @ α`0xF0` | card del monitor: traslucida (overlay sul wallpaper) |
+| `card` | `#121622` Deep Slate | card del monitor: **opaca** (superficie che copre la pagina/wallpaper) |
 | `text` / `dim` | `#E8EBF2` / `#8D96A8` | testo / etichette |
 | `border` | `#4A5470` | bordi inattivi, linea di base dei grafici |
 | `grid` | `#1E2438` | griglia dei grafici |
@@ -114,35 +114,50 @@ Un arco a segmenti sarebbe una scalinata: a 10 celle di larghezza si vedrebbe.
 
 ### 5. Le app
 
-- **monitor** (`userland/monitor`): barra superiore con le card (quella in
-  focus e' **piena**, `select`), card CPU (chart ad area con griglia e base,
-  sparkline inline accanto al valore, meter del carico), card MEM (gauge ad
-  anello + legenda + meter usata/libera + heatstrip della storia), tabella
-  processi con **meter a blocchi per riga** (fallback a testo, nessuna toppa
-  per riga) e selezione `select` + `▶`, barra dei tasti. `Tab`/`1`-`3` cambiano
-  la card in focus (marker `focus=` in coda, campi esistenti invariati).
+- **monitor** (`userland/monitor`): barra superiore opaca con titolo, tabs
+  `1 cpu 2 mem 3 proc` e orario/uptime; due card affiancate (CPU sx, MEM dx)
+  con bordo; card CPU (titolo, valore, chart ad area 0-100‰ con griglia e
+  base, meter del carico); card MEM (titolo, valore, gauge ad anello,
+  legenda usata/cache/libera/swap, **una** barra segmentata usata/libera);
+  tabella processi con **meter CPU a blocchi per riga**, **sparkline
+  MEM/60s per processo** (toppa di 1 riga, storia memoria) e valore `RES`,
+  selezione `select` + `▶`, barra dei tasti. `Tab`/`1`-`3` cambiano la card
+  in focus (marker `focus=` in coda, campi esistenti invariati).
 - **demo `gtui`** (`testland/gtui`): i controlli sono quelli di `formae`
   (header `Meter`, log con i rami in `pictura` ma colorato dal tema,
   sparkline + meter + heatstrip + gauge nella vetrina); le toppe hanno il
   fondo `TH.page` (= default del terminale), quindi non si staccano.
 
-### 6. Le toppe dentro una card devono **ridipingere il fondo**
+### 6. La card: bordo grafico + titolo sulla stessa riga
 
-Regola già vera in ADR-0099 e resa esplicita qui: una cella coperta da una
-toppa **non riceve il fondo della cella** (una cella vuota sopra una toppa non
-si ridipinge). Quindi una toppa trasparente mostra la **pagina**, non la card.
-Conseguenza: la card si disegna come
+La card e' una **superficie opaca** (`#121622`) con **bordo grafico** disegnato
+a pixel e **titolo sulla stessa riga del bordo superiore**: non e' un bordo a
+caratteri box-drawing, e il titolo non sta su una riga separata. Il componente
+e' `formae::widget::card_frame(t, r, title, value, align, th, focused)`, che:
 
-1. una toppa di **fondo** (superficie + bordo + titolo), spedita solo quando
-   cambia (focus, layout, numeri lenti);
-2. tante **sotto-toppe** piccole (grafico, sparkline, meter, gauge, heatstrip)
-   che si ridipingono il proprio rettangolo con `TH.card` prima di disegnare.
+1. riempie **solo il rettangolo dentro il bordo** con `th.card` (opaco);
+2. disegna il bordo **a metà della cella di confine** (non al limite esterno):
+   bordo sinistro a `r.x + cell_w/2`, bordo superiore a `r.y + 1.5*cell_h - 2`
+   (centro della cella 1, 2 px in alto per centrare il glifo), bordo inferiore
+   a `r.y + h - cell_h/2`. Cosi' c'e' padding esterno (mezza cella) e interno
+   (mezza cella);
+3. scrive `title` nella **cella 2** e `value` a **due celle dal bordo
+   destro**; la linea superiore e' disegnata **in segmenti** con un buco che
+   va da **una cella prima** del testo a **una cella dopo**: la linea non
+   tocca mai i glifi (la C e il `1` restano staccati di una cella). Per il
+   valore il buco e' clampato a `bx1 - cell_w/2`, cosi' resta mezza cella di
+   linea che chiude l'angolo in alto a destra (simmetrica a sinistra); i bordi
+   laterali chiudono gli **angoli** (da `by0_top` a `by1-1`, sovrapposti alle
+   linee orizzontali); `TitleAlign::{Left,Center,Right}` sceglie la posizione;
+4. ritorna il rect interno (dalla cella 2 in giu', mezza cella dentro i bordi
+   laterali) dove l'app disegna il contenuto.
 
-Se la toppa di fondo cambia, l'app **rispedisce tutto** (`bg` di indici nel
-monitor): la nuova coprirebbe le piccole, che confrontate con l'ultimo invio
-risulterebbero identiche. Misura: card CPU+MEM come una toppa sola
-~1,0 MB/tick; con fondo statico + sotto-toppe ~445 KB/tick (il grafico, che
-anima, resta la voce dominante).
+Le celle coperte da una toppa non ricevono il fondo della cella (ADR-0099):
+per questo il contenuto (grafico, sparkline, meter, gauge) e' disegnato
+**dentro** il rect interno restituito da `card_frame`, e il fondo opaco della
+card lo porta la stessa toppa. Se la toppa di card cambia (focus, layout),
+l'app **rispedisce tutto** (`bg` di indici nel monitor): la nuova coprirebbe
+le sotto-toppe, che confrontate con l'ultimo invio risulterebbero identiche.
 
 ## Consequences
 
@@ -154,20 +169,22 @@ anima, resta la voce dominante).
   monitor usa il fallback a testo (blocchi) senza toppe per riga, e lo stesso
   componente resta disponibile in pixel dove serve.
 - L'anello e' antialiasato e l'angolo e' intero: niente `libm` in `no_std`.
-- Il costo delle toppe e' misurato e controllato (fondo statico + 6 sotto-toppe,
+- Il costo delle toppe e' misurato e controllato (fondo statico + sotto-toppe,
   `patches=8 bytes≈445 KB` per tick a 1 Hz).
 - Il font non cambia (Maple Mono 10×22): le misure in celle sono della
   reference, i pixel vengono dal target.
+- Card opache: il wallpaper sta **intorno** alle card, non dentro. Nessun
+  doppio compositing, nessun effetto scurimento.
 
 ### Negative
 
-- Due composizioni di `card` (fondo + sotto-toppe) possono scurire
-  leggermente una sotto-toppa: la card e' al 94%, il doppio strato sposta di
-  ~1/255 sui canali. Invisibile, ma e' un effetto e non una scelta.
-- Le app che disegnano dentro una card devono ricordarsi del fondo
-  (`widget::card`/`card_patch`): e' una regola, non un tipo che la impone.
-- Il monitor ha piu' toppe (8) e piu' codice di layout: il guadagno e' il
-  look, non la semplicita'.
+- Le app che disegnano dentro una card devono ricordarsi del clip a
+  `inset(2)` (`card_patch`): e' una regola, non un tipo che la impone.
+- Il monitor ha piu' toppe e piu' codice di layout: il guadagno e' il look,
+  non la semplicita'.
+- Limite noto: il bordo della card e' squadrato (`pictura::rect` e' verso
+  l'interno); gli angoli arrotondati sono solo sul riempimento. Serve una
+  primitiva `round_border` in `pictura` per il bordo arrotondato pixel-perfect.
 
 ### Neutral
 

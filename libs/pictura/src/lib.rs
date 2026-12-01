@@ -178,6 +178,28 @@ impl Canvas {
         self.fill(x + w - t, y, t, h, c);
     }
 
+    /// Bordo di un rettangolo **centrato sul suo perimetro**: disegna sulle
+    /// linee di confine di `(x, y, w, h)` (sopra, sotto, sinistra, destra,
+    /// angoli), creando padding dentro (tra bordo e contenuto) e fuori
+    /// (tra bordo e le celle circostanti). Con `t = 1` il bordo cade sulla
+    /// riga/colonna di confine del rect.
+    pub fn stroke_centered(&mut self, x: usize, y: usize, w: usize, h: usize, t: usize, c: Color) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let t = t.max(1).min(w).min(h);
+        // Riga sopra e sotto (sulle linee di confine).
+        self.fill(x, y, w, t, c);
+        self.fill(x, y + h - t, w, t, c);
+        // Colonne sinistra e destra (tra sopra e sotto, per non ridisegnare
+        // gli angoli due volte).
+        let mid_h = h.saturating_sub(2 * t);
+        if mid_h > 0 {
+            self.fill(x, y + t, t, mid_h, c);
+            self.fill(x + w - t, y + t, t, mid_h, c);
+        }
+    }
+
     /// Riga orizzontale.
     pub fn hline(&mut self, x: usize, y: usize, w: usize, c: Color) {
         self.fill(x, y, w, 1, c);
@@ -767,5 +789,39 @@ mod tests {
         // Anche l'alpha si interpola (le aree dei grafici).
         let a = lerp(with_alpha(FG, 0), with_alpha(FG, 200), 128);
         assert!(alpha(a) > 80 && alpha(a) < 120, "alpha {}", alpha(a));
+    }
+
+    #[test]
+    fn bordo_centrato_sul_perimetro() {
+        let mut c = Canvas::new(10, 8, BG);
+        c.stroke_centered(2, 2, 6, 4, 1, FG);
+        // Riga sopra e sotto sul confine.
+        for x in 2..8 {
+            assert_eq!(c.pixel(x, 2).unwrap(), FG, "sopra x={}", x);
+            assert_eq!(c.pixel(x, 5).unwrap(), FG, "sotto x={}", x);
+        }
+        // Colonne sinistra e destra sul confine.
+        for y in 2..=5 {
+            assert_eq!(c.pixel(2, y).unwrap(), FG, "sinistra y={}", y);
+            assert_eq!(c.pixel(7, y).unwrap(), FG, "destra y={}", y);
+        }
+        // Dentro e fuori sono background (nessun riempimento extra).
+        assert_eq!(c.pixel(3, 3).unwrap(), BG, "dentro");
+        assert_eq!(c.pixel(1, 2).unwrap(), BG, "fuori a sinistra");
+        assert_eq!(c.pixel(8, 2).unwrap(), BG, "fuori a destra");
+    }
+
+    #[test]
+    fn bordo_centrato_spessore_piu_di_uno() {
+        let mut c = Canvas::new(12, 10, BG);
+        c.stroke_centered(3, 3, 6, 4, 2, FG);
+        // Con t=2 il bordo occupa 2 px sopra e sotto, 2 px a sinistra/destra.
+        for x in 3..9 {
+            assert_eq!(c.pixel(x, 3).unwrap(), FG, "sopra x={}", x);
+            assert_eq!(c.pixel(x, 5).unwrap(), FG, "sotto x={}", x);
+        }
+        // Le colonne laterali coprono le righe interne (tra sopra e sotto).
+        assert_eq!(c.pixel(3, 4).unwrap(), FG, "sinistra interna");
+        assert_eq!(c.pixel(8, 4).unwrap(), FG, "destra interna");
     }
 }

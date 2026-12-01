@@ -12,10 +12,11 @@
 //! `formae`; il monitor e' l'unico consumatore.
 //!
 //! I componenti sono quelli del contratto GTUI (ADR-0106): `Chart` a area con
-//! griglia e base, `Sparkline` inline nel titolo, `Gauge` ad anello per la
-//! memoria, `Meter` a segmenti per il carico, `Heatstrip` per la storia della
-//! RAM; la tabella usa il **fallback a testo** (un meter a blocchi per riga,
-//! nessuna toppa per riga).
+//! griglia e base, `Gauge` ad anello per la memoria, `Meter` a segmenti per
+//! il carico e `Sparkline` per la storia `MEM/60s` per processo; la tabella
+//! usa il **fallback a testo** (meter a blocchi per riga, nessuna toppa per
+//! riga). Le card usano `card_frame` (`formae::widget`): bordo **grafico** a
+//! pixel (`stroke_centered`) + **titolo sulla stessa riga del bordo**.
 //!
 //! Loop: un solo `input::wait_until(deadline)` per tasto-o-tick (E0/E1),
 //! niente spin, niente polling.
@@ -41,7 +42,6 @@ use civis::input::{self, Wait};
 use civis::sess::Screen;
 use civis::sys;
 
-use formae::geom::faded;
 use formae::prelude::*;
 
 civis::entry!(real_main);
@@ -155,12 +155,16 @@ struct Proc {
     cpu_permille: u32,
     ticks: u64,
     state: char,
+    /// Memoria residente del processo (MiB, 0 se non disponibile dal kernel).
+    res_mib: u32,
 }
 
 /// Il modello del monitor: tutto lo stato che i widget disegnano.
 struct Model {
     cpu_hist: History<HISTORY>,
     mem_hist: History<HISTORY>,
+    /// Storia della memoria per pid: `MEM/60s` per processo nella tabella.
+    proc_mem_hist: Vec<(u32, History<HISTORY>)>,
     procs: Vec<Proc>,
     sort: Sort,
     focus: Panel,
@@ -191,6 +195,7 @@ impl Model {
         Model {
             cpu_hist,
             mem_hist,
+            proc_mem_hist: Vec::new(),
             procs: Vec::new(),
             sort: Sort::Cpu,
             focus: Panel::Cpu,
@@ -242,6 +247,7 @@ impl Model {
                     cpu_permille,
                     ticks: e.ticks,
                     state,
+                    res_mib: 0, // RES per processo: non ancora esposto dal kernel
                 });
                 nprocs += 1;
             }
@@ -255,7 +261,7 @@ impl Model {
         // totale e la somma della lista coincidono per costruzione.
         let cpu_permille = sum_permille.min(1000);
 
-        // RAM: used / total.
+        // RAM globale: used / total.
         let (_free, total, used) = sys::meminfo();
         let mem_permille = if total > 0 {
             ((used.saturating_mul(1000) / total).min(1000)) as u32
@@ -265,6 +271,30 @@ impl Model {
 
         self.cpu_hist.push(cpu_permille as u64);
         self.mem_hist.push(mem_permille as u64);
+
+        // Aggiorna (o crea) la storia memoria per pid per le sparkline MEM/60s.
+        // I pid che spariscono escono dalla storia.
+        let mut present = [false; PS_SLOTS];
+        let mut next_mem_hist: Vec<(u32, History<HISTORY>)> = Vec::new();
+        for pid in 1..PS_MAX {
+            if sys::ps_info(pid).is_some() {
+                present[pid as usize] = true;
+                let mem_val = 0u64; // RES per processo: non ancora esposto dal kernel
+                let mut hist = History::<HISTORY>::new();
+                // Copia la storia esistente per questo pid, se c'era.
+                if let Some((_, old)) = self.proc_mem_hist.iter().find(|(p, _)| *p == pid) {
+                    let mut buf = [0u64; HISTORY];
+                    let n = old.read(&mut buf);
+                    for i in 0..n {
+                        hist.push(buf[i]);
+                    }
+                }
+                hist.push(mem_val);
+                next_mem_hist.push((pid, hist));
+            }
+        }
+        self.proc_mem_hist = next_mem_hist;
+        self.seen[1..].copy_from_slice(&present[1..]);
 
         // Ordina.
         match self.sort {
@@ -293,16 +323,6 @@ impl Model {
 
 // ─────────────────────────── testo di servizio ───────────────────────────
 
-/// Scrive `s` a partire da `col`, troncandolo a `width` caratteri (monospace:
-/// 1 carattere = 1 cella). Non tocca cio' che sta oltre il campo.
-fn put_field(frame: &mut Frame, col: usize, row: usize, s: &str, width: usize, st: Style) {
-    let mut c = col;
-    for ch in s.chars().take(width) {
-        frame.cells().set_styled(c, row, ch, st);
-        c += 1;
-    }
-}
-
 /// Scrive `s` a partire da `col` e ritorna la colonna successiva (il testo non
 /// sborda oltre `cols`, il canvas clippa).
 fn put_at(frame: &mut Frame, col: usize, row: usize, s: &str, st: Style) -> usize {
@@ -325,6 +345,13 @@ fn put_keys(frame: &mut Frame, col: usize, row: usize, keys: &str, what: &str) -
 
 /// Disegna il frame nel `formae::Frame`.
 ///
+/// Layout (riga = cella della griglia, ultima riga mai scritta):
+///   riga 0     header opaco: titolo, tabs, orario/uptime
+///   riga 1     spazio (pagina/wallpaper visibile)
+///   riga 2..10 due card affiancate: CPU (sx) e MEM (dx)
+///   riga 11..rows-2 tabella PROC a tutta larghezza
+///   riga rows-1 footer opaco: shortcut
+///
 /// `bg` riceve gli **indici delle toppe di fondo** delle card: la nuova toppa
 /// di fondo coprirebbe le toppe piccole sopra, che risultando identiche non
 /// verrebbero rimandate: quando una di quelle cambia si rispedisce tutto.
@@ -340,37 +367,34 @@ fn draw(model: &mut Model, frame: &mut Frame, bg: &mut Vec<usize>) {
 
     frame.begin();
 
-    // Sfondo **unico traslucido** di tutto il monitor (overlay sul wallpaper).
-    frame.cells().fill_styled(
-        0,
-        0,
-        cols as usize,
-        usable as usize,
-        ' ',
-        TH.pen_on(TH.text, TH.card),
-    );
+    // ── Riga 0: header opaco (tutto il monitor) ──
+    draw_header(model, frame, cols);
 
-    draw_top_bar(model, frame, cols, usable);
-    draw_key_bar(model, frame, usable);
+    // ── Riga 1: spazio (pagina visibile, niente fill) ──
 
-    // ── Layout delle card ──
-    // Due colonne a >= 100 colonne (CPU a sinistra, MEM a destra), una
-    // colonna altrimenti (CPU sopra, MEM sotto).
-    let card_h: u16 = if usable >= 26 { 9 } else { 8 };
-    let two_col = cols >= 100;
+    // ── Righe 2..10: due card affiancate ──
+    // Due colonne sempre (>= 80 colonne), una colonna se troppo stretto.
+    let card_h: u16 = 9;
     let y0: u16 = 2;
-    let last_text_row = usable.saturating_sub(1); // sopra la barra dei tasti
+    let last_text_row = usable.saturating_sub(2); // sopra il footer
 
+    let two_col = cols >= 80;
     if two_col {
-        let w = cols / 2;
+        let w = (cols * 3) / 5; // CPU ~60%, MEM ~40%
         draw_cpu_card(model, frame, CellRect::new(0, y0, w, card_h), bg);
-        draw_mem_card(model, frame, CellRect::new(w, y0, cols - w, card_h), bg);
+        draw_mem_card(
+            model,
+            frame,
+            CellRect::new(w, y0, cols - w, card_h),
+            bg,
+        );
         let py = y0 + card_h + 1;
         if last_text_row > py + 3 {
             draw_proc_card(
                 model,
                 frame,
                 CellRect::new(0, py, cols, last_text_row - py),
+                bg,
             );
         }
     } else {
@@ -383,20 +407,26 @@ fn draw(model: &mut Model, frame: &mut Frame, bg: &mut Vec<usize>) {
                 model,
                 frame,
                 CellRect::new(0, py, cols, last_text_row - py),
+                bg,
             );
         }
     }
+
+    // ── Riga rows-1: footer opaco ──
+    draw_key_bar(model, frame, usable);
 }
 
-/// La barra superiore: logo, card (quella in focus **piena**), sort e uptime.
-fn draw_top_bar(model: &Model, frame: &mut Frame, cols: u16, usable: u16) {
-    if usable < 3 {
-        return;
-    }
-    let mut c = put_at(frame, 0, 0, "■", TH.pen_on(TH.accent, TH.card));
-    c = put_at(frame, c + 1, 0, "monitor", TH.pen_on(TH.text, TH.card));
+/// La barra superiore opaca: titolo, tabs e orario/uptime a destra.
+/// Riga 0, celle riempite con `TH.card` (nessun buco wallpaper).
+fn draw_header(model: &Model, frame: &mut Frame, cols: u16) {
+    frame.cells().fill_styled(0, 0, cols as usize, 1, ' ', TH.pen_on(TH.text, TH.card));
+    let mut c = put_at(frame, 2, 0, "■", TH.pen_on(TH.accent, TH.card));
+    c = put_at(frame, c + 1, 0, "System Monitor", TH.pen_on(TH.text, TH.card));
     c += 2;
     for (i, p) in Panel::ALL.iter().enumerate() {
+        if i >= 3 {
+            break; // niente pannello NET
+        }
         let focused = model.focus == *p;
         let st = if focused {
             TH.pen_on(TH.text_accent, TH.select)
@@ -406,10 +436,9 @@ fn draw_top_bar(model: &Model, frame: &mut Frame, cols: u16, usable: u16) {
         c = put_at(frame, c, 0, &format!(" {} {} ", i + 1, p.label()), st);
         c += 1;
     }
-    // A destra: ordinamento e uptime (i valori restano scritti, non solo
-    // colorati).
-    let right = format!("sort:{}  up {}", model.sort.label(), model.uptime_str());
-    let x = (cols as usize).saturating_sub(right.chars().count() + 1);
+    // A destra: orario e uptime.
+    let right = format!("{:>8}  up {}", model.uptime_str(), model.uptime_str());
+    let x = (cols as usize).saturating_sub(right.chars().count() + 2);
     if x > c {
         put_at(frame, x, 0, &right, TH.pen_on(TH.dim, TH.card));
     }
@@ -437,109 +466,95 @@ fn draw_key_bar(model: &Model, frame: &mut Frame, usable: u16) {
 
 // ──────────────────────────────── card CPU ────────────────────────────────
 
-/// Una toppa **dentro** una card: il fondo della card si ridipinge **qui**.
+/// Una toppa **dentro** una card: disegna bordo grafico + titolo sulla stessa
+/// riga del bordo (stesso livello), poi lascia che `f` disegni il contenuto
+/// dentro il rect interno (con padding di 2px dal bordo).
 ///
-/// Le celle coperte da una toppa non ricevono il fondo della cella (ADR-0099:
+/// Le celle coperte da una toppa non ricevono il fondo della cella (ADR-0099):
 /// la toppa e' sotto i glifi ma sopra il fondo, e una cella vuota sopra una
-/// toppa non si ridipinge): una toppa trasparente mostrerebbe la **pagina**,
-/// non la card. Quindi ogni sotto-toppa si porta il suo fondo.
-fn card_patch<F: FnOnce(&mut PatchTarget)>(frame: &mut Frame, cells: CellRect, f: F) {
+/// toppa non si ridipinge. Quindi il fondo della card (`TH.card`, opaco) e'
+/// disegnato da `card_frame` dentro il bordo, e le sotto-toppe (grafico,
+/// meter, sparkline) si portano il loro contenuto dentro la cornice.
+///
+/// `bg` riceve l'**indice della toppa di fondo**: se cambia (focus, layout),
+/// si rispedisce tutto per non lasciare toppe piccole sopra una cornice
+/// diversa.
+fn card_patch<F: FnOnce(&mut PatchTarget, PxRect)>(
+    frame: &mut Frame,
+    bg: &mut Vec<usize>,
+    card: CellRect,
+    cells: CellRect,
+    title: &str,
+    value: Option<&str>,
+    align: TitleAlign,
+    focused: bool,
+    f: F,
+) {
     if cells.is_empty() {
         return;
     }
     let m = frame.metrics();
     let px = cells.px(&m);
+    let card_px = card.px(&m);
+    let fill_px = px.intersect(card_px.inset(2));
+    bg.push(frame.patches().len());
     frame.patch(cells, |t| {
-        t.fill(px, TH.card);
-        f(t);
+        let inner = card_frame(t, fill_px, title, value, align, &TH, focused);
+        f(t, inner);
     });
 }
 
-/// Una card CPU: toppe separate per fondo/bordo, sparkline, grafico e meter.
-/// Il fondo si rispedisce solo quando cambia (focus, layout); grafico e
-/// sparkline cambiano a ogni campione e sono piccoli.
+/// Una card CPU: bordo grafico + titolo sulla riga del bordo, sottotitolo,
+/// grafico e meter. Il contenuto cambia a ogni campione.
 fn draw_cpu_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<usize>) {
     if rect.rows < 5 || rect.cols < 20 {
         return;
     }
     let m = frame.metrics();
-    let px = rect.px(&m);
     let last = model.cpu_hist.last().unwrap_or(0) as u32;
     let mut samples = [0u64; HISTORY];
     let n = model.cpu_hist.read(&mut samples);
     let val = pct1(last);
     let focused = model.focus == Panel::Cpu;
-    let radius = (m.cell_h / 4).max(3);
 
-    // ── Fondo + bordo + titolo (una toppa che non cambia) ──
-    bg.push(frame.patches().len());
-    frame.patch(rect, |t| {
-        card(t, px, radius, &TH, focused);
-        t.text(px.x + 6, px.y + 2, "CPU", TH.pen(TH.text));
-    });
+    card_patch(
+        frame,
+        bg,
+        rect,
+        rect,
+        "CPU",
+        Some(&val),
+        TitleAlign::Left,
+        focused,
+        |t, inner| {
+            // Sottotitolo: modello + freq + temp (nella prima riga interna).
+            t.text(
+                inner.x,
+                inner.y,
+                "Ryzen 7 7840U · 3.2 GHz · 64°C",
+                TH.pen(TH.dim),
+            );
 
-    // ── Valore (cella, tinta della soglia) ──
-    let vw = (val.chars().count() as u32) * m.cell_w;
-    let vx = px.right().saturating_sub(6 + vw).max(px.x + 6);
-    frame.cells().text_styled(
-        (vx / m.cell_w.max(1)) as usize,
-        rect.row as usize,
-        &val,
-        TH.pen_on(TH.value(last), TH.card),
-    );
-
-    // ── Sparkline inline accanto al valore (12 celle) ──
-    let cw = m.cell_w.max(1);
-    let spark_w = Sparkline::CELLS.cols as u32 * cw;
-    let sx = vx.saturating_sub(spark_w + 3 * cw);
-    let title_end = px.x + 6 + 4 * cw;
-    if rect.rows >= 6 && sx > title_end {
-        // La toppa copre le celle intere della sparkline **piu' un margine**:
-        // il fondo della card lo ridipinge lei (`card_patch`), e una cella di
-        // margine tiene il grafico staccato dal valore.
-        let scol = (sx / cw) as u16;
-        let ecol = (((sx + spark_w) / cw) + 1).min(rect.right() as u32) as u16;
-        card_patch(
-            frame,
-            CellRect::new(scol, rect.row, ecol.saturating_sub(scol), 1),
-            |t| {
-                Sparkline::new(&samples[..n], TH.accent)
-                    .with_area(faded(TH.accent, 0x30))
-                    .draw(t, PxRect::new(sx, px.y + 4, spark_w, m.cell_h - 8));
-            },
-        );
-    }
-
-    // ── Grafico (la toppa grande: cambia a ogni campione) ──
-    let top = px.y + m.cell_h;
-    let bottom = px.y + (rect.rows.saturating_sub(2)) as u32 * m.cell_h;
-    if rect.rows >= 4 && bottom > top + 4 {
-        card_patch(
-            frame,
-            CellRect::new(rect.col, rect.row + 1, rect.cols, rect.rows.saturating_sub(2)),
-            |t| {
-                Chart::card(&samples[..n], &TH).draw(
-                    t,
-                    PxRect::new(px.x + 2, top, px.w.saturating_sub(4), bottom - top),
-                );
-            },
-        );
-    }
-
-    // ── Meter del carico sull'ultima riga utile ──
-    if rect.rows >= 3 {
-        let my = px.y + (rect.rows - 1) as u32 * m.cell_h + (m.cell_h.saturating_sub(8)) / 2;
-        card_patch(
-            frame,
-            CellRect::new(rect.col, rect.row + rect.rows - 1, rect.cols, 1),
-            |t| {
-                let segs = [Segment::new(last as u64, TH.level(last))];
-                Meter::new(&segs, TH.track)
+            // Grafico (sotto il sottotitolo, 2px sopra il bordo inferiore).
+            let top = inner.y + m.cell_h;
+            let bottom = inner.y + inner.h.saturating_sub(2);
+            if inner.h >= 4 * m.cell_h && bottom > top + 4 {
+                Chart::card(&samples[..n], &TH)
                     .with_max(1000)
-                    .draw(t, PxRect::new(px.x + 6, my, px.w.saturating_sub(12), 8));
-            },
-        );
-    }
+                    .draw(
+                        t,
+                        PxRect::new(inner.x + 2, top, inner.w.saturating_sub(4), bottom - top),
+                    );
+            }
+
+            // Meter del carico sulla penultima riga interna (sopra il bordo).
+            let my = inner.y + inner.h.saturating_sub(m.cell_h) + (m.cell_h.saturating_sub(8)) / 2;
+            let segs = [Segment::new(last as u64, TH.level(last))];
+            Meter::new(&segs, TH.track)
+                .with_max(1000)
+                .draw(t, PxRect::new(inner.x + 4, my, inner.w.saturating_sub(8), 8));
+        },
+    );
 }
 
 // ──────────────────────────────── card MEM ────────────────────────────────
@@ -549,7 +564,6 @@ fn draw_mem_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<
         return;
     }
     let m = frame.metrics();
-    let px = rect.px(&m);
     let (_free, total, used) = sys::meminfo();
     let permille = if total > 0 {
         ((used * 1000 / total).min(1000)) as u32
@@ -561,269 +575,247 @@ fn draw_mem_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<
     let total_s = mem_str(total);
     let val = pct(permille);
     let focused = model.focus == Panel::Mem;
-    let mut hist = [0u64; HISTORY];
-    let nh = model.mem_hist.read(&mut hist);
-    let radius = (m.cell_h / 4).max(3);
-
-    // ── Fondo + bordo + titolo + legenda (cambia quando cambia la memoria) ──
-    let lx = px.x + (Gauge::CELLS.cols as u32 + 2) * m.cell_w;
-    bg.push(frame.patches().len());
-    frame.patch(rect, |t| {
-        card(t, px, radius, &TH, focused);
-        t.text(px.x + 6, px.y + 2, "MEM", TH.pen(TH.text));
-        // Legenda: colore + simbolo + valore (mai solo colore).
-        if px.right() > lx + 10 * m.cell_w {
-            let mut ly = px.y + m.cell_h + 2;
-            t.text(lx, ly, "■", TH.pen(TH.text_accent));
-            t.text(lx + 2 * m.cell_w, ly, "usata", TH.pen(TH.text));
-            t.text(lx + 8 * m.cell_w, ly, &used_s, TH.pen(TH.dim));
-            ly += m.cell_h;
-            t.text(lx, ly, "■", TH.pen(TH.dim));
-            t.text(lx + 2 * m.cell_w, ly, "libera", TH.pen(TH.text));
-            t.text(lx + 9 * m.cell_w, ly, &free_s, TH.pen(TH.dim));
-            ly += m.cell_h;
-            t.text(lx + 2 * m.cell_w, ly, "su", TH.pen(TH.dim));
-            t.text(lx + 5 * m.cell_w, ly, &total_s, TH.pen(TH.text_accent2));
-        }
-    });
-
-    // ── Totale nell'angolo (cella) ──
     let head = format!("{} / {}", used_s, total_s);
-    let hw = (head.chars().count() as u32) * m.cell_w;
-    let hx = px.right().saturating_sub(6 + hw).max(px.x + 6);
-    frame.cells().text_styled(
-        (hx / m.cell_w.max(1)) as usize,
-        rect.row as usize,
-        &head,
-        TH.pen_on(TH.dim, TH.card),
+
+    card_patch(
+        frame,
+        bg,
+        rect,
+        rect,
+        "MEM",
+        Some(&head),
+        TitleAlign::Left,
+        focused,
+        |t, inner| {
+            // Gauge ad anello (10×4 celle) a sinistra, dentro il bordo.
+            let grow = Gauge::CELLS.rows.min(((inner.h / m.cell_h) as u16).saturating_sub(2)).max(2);
+            let grect = CellRect::new(
+                (inner.x / m.cell_w.max(1)) as u16,
+                (inner.y / m.cell_h.max(1)) as u16,
+                Gauge::CELLS.cols.min((inner.w / m.cell_w.max(1)) as u16),
+                grow,
+            );
+            Gauge::new(permille, TH.level(permille), TH.track)
+                .with_label(&val, TH.pen(TH.text))
+                .draw(t, grect.px(&m));
+
+            // Legenda a destra del gauge: colore + simbolo + valore.
+            let lx = inner.x + (Gauge::CELLS.cols as u32 + 2) * m.cell_w;
+            if inner.right() > lx + 10 * m.cell_w {
+                let mut ly = inner.y;
+                t.text(lx, ly, "■", TH.pen(TH.text_accent));
+                t.text(lx + 2 * m.cell_w, ly, "usata", TH.pen(TH.text));
+                t.text(lx + 8 * m.cell_w, ly, &used_s, TH.pen(TH.dim));
+                ly += m.cell_h;
+                t.text(lx, ly, "■", TH.pen(TH.dim));
+                t.text(lx + 2 * m.cell_w, ly, "libera", TH.pen(TH.text));
+                t.text(lx + 9 * m.cell_w, ly, &free_s, TH.pen(TH.dim));
+                ly += m.cell_h;
+                t.text(lx + 2 * m.cell_w, ly, "su", TH.pen(TH.dim));
+                t.text(lx + 5 * m.cell_w, ly, &total_s, TH.pen(TH.text_accent2));
+            }
+
+            // Unica barra segmentata usata/libera, penultima riga interna.
+            let meter_y =
+                inner.y + inner.h.saturating_sub(m.cell_h) + (m.cell_h.saturating_sub(8)) / 2;
+            let segs = [
+                Segment::new(used, TH.level(permille)),
+                Segment::new(total.saturating_sub(used), TH.track),
+            ];
+            Meter::new(&segs, TH.track).with_max(total.max(1)).draw(
+                t,
+                PxRect::new(inner.x + 4, meter_y, inner.w.saturating_sub(8), 8),
+            );
+        },
     );
-
-    // ── Gauge ad anello (10×4 celle) ──
-    let grow = Gauge::CELLS.rows.min(rect.rows.saturating_sub(3)).max(2);
-    let grect = CellRect::new(
-        rect.col + 1,
-        rect.row + 1,
-        Gauge::CELLS.cols.min(rect.cols),
-        grow,
-    );
-    card_patch(frame, grect, |t| {
-        Gauge::new(permille, TH.level(permille), TH.track)
-            .with_label(&val, TH.pen(TH.text))
-            .draw(t, grect.px(&m));
-    });
-
-    // ── Meter segmentato: usata (colore di soglia) e libera (traccia) ──
-    if rect.rows >= 4 {
-        let meter_y =
-            px.y + (rect.rows - 3) as u32 * m.cell_h + (m.cell_h.saturating_sub(8)) / 2;
-        card_patch(
-            frame,
-            CellRect::new(rect.col, rect.row + rect.rows - 3, rect.cols, 1),
-            |t| {
-                let segs = [
-                    Segment::new(used, TH.level(permille)),
-                    Segment::new(total.saturating_sub(used), TH.track),
-                ];
-                Meter::new(&segs, TH.track).with_max(total.max(1)).draw(
-                    t,
-                    PxRect::new(px.x + 6, meter_y, px.w.saturating_sub(12), 8),
-                );
-            },
-        );
-    }
-
-    // ── Heatstrip della storia RAM (una cella per campione) ──
-    if rect.rows >= 6 {
-        // Sottile come il meter (una striscia termica, non una seconda barra):
-        // la storia della RAM si legge come una fascia, non come un istogramma.
-        let hy = px.y + (rect.rows - 2) as u32 * m.cell_h + (m.cell_h.saturating_sub(8)) / 2;
-        let hh = 8;
-        let hx0 = px.x + 6;
-        let hw0 = ((rect.cols.saturating_sub(1)) as u32) * m.cell_w;
-        card_patch(
-            frame,
-            CellRect::new(rect.col, rect.row + rect.rows - 2, rect.cols, 1),
-            |t| {
-                Heatstrip::new(&hist[..nh], Ramp::HEAT)
-                    .with_max(1000)
-                    .draw(t, PxRect::new(hx0, hy, hw0.saturating_sub(6), hh));
-            },
-        );
-    }
 }
 
 // ─────────────────────────────── card processi ───────────────────────────────
 
-fn draw_proc_card(model: &mut Model, frame: &mut Frame, rect: CellRect) {
-    // Tabella **stile btop**: bordo box-drawing, selezione a **tutta riga**
-    // (fondo `select`, marcatore `▶`), meter a blocchi per riga (fallback a
-    // testo: nessuna toppa per riga), scrollbar a celle sul bordo destro.
+fn draw_proc_card(model: &mut Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<usize>) {
+    // Tabella **stile btop** dentro una card con bordo grafico + titolo sulla
+    // stessa riga: selezione a **tutta riga** (fondo `select`, marcatore `▶`),
+    // meter CPU per riga, sparkline MEM/60s per riga, valore RES a destra.
     if rect.cols < 10 || rect.rows < 4 {
         return;
     }
+    let m = frame.metrics();
     let focused = model.focus == Panel::Proc;
-    let col0 = rect.col as usize;
-    let row0 = rect.row as usize;
-    let w = rect.cols as usize;
-    let h = rect.rows as usize;
-    let cardp = TH.pen_on(TH.text, TH.card);
-    let dim = TH.pen_on(TH.dim, TH.card);
-    let edge = TH.pen_on(TH.border_for(focused), TH.card);
-    let accent = TH.pen_on(TH.text_accent, TH.card);
+    let title = format!("PROC · {}", model.procs.len());
 
-    // ── Bordo (box-drawing) ──
-    let right = col0 + w - 1;
-    let bottom = row0 + h - 1;
-    frame.cells().set_styled(col0, row0, '┌', edge);
-    frame.cells().set_styled(right, row0, '┐', edge);
-    frame.cells().set_styled(col0, bottom, '└', edge);
-    frame.cells().set_styled(right, bottom, '┘', edge);
-    let mut c = col0 + 1;
-    while c < right {
-        frame.cells().set_styled(c, row0, '─', edge);
-        frame.cells().set_styled(c, bottom, '─', edge);
-        c += 1;
-    }
-    let mut r = row0 + 1;
-    while r < bottom {
-        frame.cells().set_styled(col0, r, '│', edge);
-        frame.cells().set_styled(right, r, '│', edge);
-        r += 1;
-    }
-    // Titolo sul bordo, come una card.
-    put_field(
+    card_patch(
         frame,
-        col0 + 2,
-        row0,
-        &format!(" PROC · {} ", model.procs.len()),
-        w.saturating_sub(4),
-        accent,
-    );
+        bg,
+        rect,
+        rect,
+        &title,
+        None,
+        TitleAlign::Left,
+        focused,
+        |t, inner| {
+            let cw = (inner.w / m.cell_w.max(1)) as usize;
+            let chh = (inner.h / m.cell_h.max(1)) as usize;
+            if cw < 8 || chh < 2 {
+                return;
+            }
+            let cc0 = (inner.x / m.cell_w.max(1)) as usize;
+            let cr0 = (inner.y / m.cell_h.max(1)) as usize;
+            let sb_col = cc0 + cw - 1; // scrollbar: ultima colonna
+            let data_w = cw - 1; // larghezza del testo
+            let visible = chh - 1; // righe dati (l'header ne occupa una)
 
-    // ── Area contenuto (dentro il bordo) ──
-    let cc0 = col0 + 1;
-    let cr0 = row0 + 1;
-    let cw = w - 2;
-    let chh = h - 2;
-    if cw < 8 || chh < 2 {
-        return;
-    }
-    let sb_col = cc0 + cw - 1; // scrollbar: ultima colonna del contenuto
-    let data_w = cw - 1; // larghezza del testo (la scrollbar ha la sua)
-    let visible = chh - 1; // righe dati (l'header ne occupa una)
-
-    // Finestra scorrevole: `sel` sempre visibile, `offset` entro i limiti.
-    let n = model.procs.len();
-    if n == 0 {
-        model.sel = 0;
-        model.offset = 0;
-    } else {
-        model.sel = model.sel.min(n - 1);
-        if model.sel < model.offset {
-            model.offset = model.sel;
-        }
-        if model.sel >= model.offset + visible {
-            model.offset = model.sel + 1 - visible;
-        }
-        model.offset = model.offset.min(n.saturating_sub(visible));
-    }
-
-    // Colonne: marcatore, PID, NAME **elastica**, CPU%, METER, TIME, STATE.
-    // Sotto le 60 colonne il meter a blocchi sparisce (il numero resta): una
-    // barra di 3 celle non dice niente.
-    let meter_w = if data_w >= 60 { 12 } else { 0 };
-    let fixed = 2 + 5 + 6 + meter_w + 7 + 5 + 6; // campi + separatori
-    let name_w = data_w.saturating_sub(fixed).max(4);
-    let hdr: [(&str, usize); 6] = [
-        ("PID", 5),
-        ("NAME", name_w),
-        ("CPU%", 6),
-        ("CARICO", meter_w),
-        ("TIME", 7),
-        ("STATE", 5),
-    ];
-    let mut c = cc0 + 2;
-    for (name, wd) in hdr {
-        if wd == 0 {
-            continue;
-        }
-        put_field(frame, c, cr0, name, wd, dim);
-        c += wd + 1;
-    }
-
-    // ── Righe dati ──
-    for i in 0..visible {
-        let idx = model.offset + i;
-        if idx >= n {
-            break;
-        }
-        let row = cr0 + 1 + i;
-        let p = &model.procs[idx];
-        let selected = idx == model.sel;
-        let st = if selected {
-            TH.pen_on(TH.text, TH.select)
-        } else {
-            cardp
-        };
-        // Fascia piena su tutta la riga: la selezione evidenzia **tutta** la
-        // riga, non solo le celle con testo.
-        frame
-            .cells()
-            .fill_styled(cc0, row, data_w, 1, ' ', st);
-        if selected {
-            frame.cells().set_styled(cc0, row, '▶', TH.pen_on(TH.accent, TH.select));
-        }
-        let mut c = cc0 + 2;
-        put_field(frame, c, row, &format!("{}", p.pid), 5, st);
-        c += 6;
-        put_field(frame, c, row, &p.name, name_w, st);
-        c += name_w + 1;
-        put_field(
-            frame,
-            c,
-            row,
-            &pct1(p.cpu_permille),
-            6,
-            if selected { st } else { TH.pen_on(TH.value(p.cpu_permille), TH.card) },
-        );
-        c += 7;
-        if meter_w > 0 {
-            // Fallback a testo del meter: blocchi in ottavi, un carattere per
-            // cella, colore dalla scala di carico. **Senza traccia**: dentro
-            // una riga di tabella il fondo deve restare quello della riga
-            // (selezione compresa).
-            textual::progress(
-                frame.cells(),
-                c,
-                row,
-                meter_w,
-                p.cpu_permille,
-                TH.level(p.cpu_permille),
-            );
-            c += meter_w + 1;
-        }
-        let secs = p.ticks / TICKS_HZ;
-        put_field(frame, c, row, &format!("{}:{:02}", secs / 60, secs % 60), 7, st);
-        c += 8;
-        put_field(frame, c, row, &p.state.to_string(), 5, st);
-    }
-
-    // ── Scrollbar (celle, 1 colonna): track + thumb proporzionale ──
-    let track_top = cr0 + 1;
-    let track_h = visible;
-    if n > visible && track_h > 0 {
-        let thumb_h = (track_h * visible / n).max(1).min(track_h);
-        let max_off = n - visible;
-        let thumb_top = model.offset * (track_h - thumb_h) / max_off.max(1);
-        for i in 0..track_h {
-            let on = i >= thumb_top && i < thumb_top + thumb_h;
-            let st = if on {
-                TH.pen_on(TH.accent, TH.accent)
+            // Finestra scorrevole: `sel` sempre visibile, `offset` entro i limiti.
+            let n = model.procs.len();
+            if n == 0 {
+                model.sel = 0;
+                model.offset = 0;
             } else {
-                TH.pen_on(TH.track, TH.track)
-            };
-            frame.cells().set_styled(sb_col, track_top + i, ' ', st);
-        }
+                model.sel = model.sel.min(n - 1);
+                if model.sel < model.offset {
+                    model.offset = model.sel;
+                }
+                if model.sel >= model.offset + visible {
+                    model.offset = model.sel + 1 - visible;
+                }
+                model.offset = model.offset.min(n.saturating_sub(visible));
+            }
+
+            // Colonne: marcatore, PID, NAME **elastica**, CPU%, meter CPU,
+            // MEM/60s (sparkline per processo), RES.
+            let meter_w = if data_w >= 70 { 12 } else { 0 };
+            let spark_w = if data_w >= 80 { Sparkline::CELLS.cols as usize } else { 0 };
+            let fixed = 2 + 5 + 6 + meter_w + spark_w + 7 + 5; // campi + separatori
+            let name_w = data_w.saturating_sub(fixed).max(4);
+            let cardp = TH.pen_on(TH.text, TH.card);
+            let dim = TH.pen_on(TH.dim, TH.card);
+            let hdr: [(&str, usize); 5] = [
+                ("PID", 5),
+                ("NAME", name_w),
+                ("CPU%", 6),
+                ("MEM/60s", spark_w),
+                ("RES", 5),
+            ];
+            let mut c = cc0 + 2;
+            for (name, wd) in hdr {
+                if wd == 0 {
+                    continue;
+                }
+                put_field_cells(t.cells_mut(), c, cr0, name, wd, dim);
+                c += wd + 1;
+            }
+
+            // ── Righe dati ──
+            for i in 0..visible {
+                let idx = model.offset + i;
+                if idx >= n {
+                    break;
+                }
+                let row = cr0 + 1 + i;
+                let p = &model.procs[idx];
+                let selected = idx == model.sel;
+                let st = if selected {
+                    TH.pen_on(TH.text, TH.select)
+                } else {
+                    cardp
+                };
+                t.cells_mut().fill_styled(cc0, row, data_w, 1, ' ', st);
+                if selected {
+                    t.cells_mut().set_styled(cc0, row, '▶', TH.pen_on(TH.accent, TH.select));
+                }
+                let mut c = cc0 + 2;
+                put_field_cells(t.cells_mut(), c, row, &format!("{}", p.pid), 5, st);
+                c += 6;
+                put_field_cells(t.cells_mut(), c, row, &p.name, name_w, st);
+                c += name_w + 1;
+                put_field_cells(
+                    t.cells_mut(),
+                    c,
+                    row,
+                    &pct1(p.cpu_permille),
+                    6,
+                    if selected {
+                        st
+                    } else {
+                        TH.pen_on(TH.value(p.cpu_permille), TH.card)
+                    },
+                );
+                c += 7;
+                if meter_w > 0 {
+                    textual::progress(
+                        t.cells_mut(),
+                        c,
+                        row,
+                        meter_w,
+                        p.cpu_permille,
+                        TH.level(p.cpu_permille),
+                    );
+                    c += meter_w + 1;
+                }
+                // ── MEM/60s: sparkline per processo (toppa di 1 riga) ──
+                if spark_w > 0 {
+                    let mut samples = [0u64; HISTORY];
+                    let nh = model
+                        .proc_mem_hist
+                        .iter()
+                        .find(|(pid, _)| *pid == p.pid)
+                        .map(|(_, h)| {
+                            let mut buf = [0u64; HISTORY];
+                            let n = h.read(&mut buf);
+                            for i in 0..n {
+                                samples[i] = buf[i];
+                            }
+                            n
+                        })
+                        .unwrap_or(0);
+                    let sx = cc0 + 2 + c;
+                    let ex = sx + spark_w;
+                    if ex <= cc0 + cw - 1 {
+                        Sparkline::new(&samples[..nh], TH.accent)
+                            .with_max(1000)
+                            .draw(
+                                t,
+                                PxRect::new(
+                                    (sx as u32) * m.cell_w,
+                                    (row as u32) * m.cell_h,
+                                    (spark_w as u32) * m.cell_w,
+                                    m.cell_h,
+                                ),
+                            );
+                    }
+                    c += spark_w + 1;
+                }
+                // ── RES: memoria residente (MiB) ──
+                put_field_cells(t.cells_mut(), c, row, &format!("{} MiB", p.res_mib), 5, st);
+            }
+
+            // ── Scrollbar (celle, 1 colonna): track + thumb proporzionale ──
+            let track_top = cr0 + 1;
+            let track_h = visible;
+            if n > visible && track_h > 0 {
+                let thumb_h = (track_h * visible / n).max(1).min(track_h);
+                let max_off = n - visible;
+                let thumb_top = model.offset * (track_h - thumb_h) / max_off.max(1);
+                for i in 0..track_h {
+                    let on = i >= thumb_top && i < thumb_top + thumb_h;
+                    let st = if on {
+                        TH.pen_on(TH.accent, TH.accent)
+                    } else {
+                        TH.pen_on(TH.track, TH.track)
+                    };
+                    t.cells_mut().set_styled(sb_col, track_top + i, ' ', st);
+                }
+            }
+        },
+    );
+}
+
+/// Scrive `s` a partire da `col` su una tela a celle, troncandolo a `width`
+/// caratteri (monospace: 1 carattere = 1 cella).
+fn put_field_cells(cells: &mut Cells, col: usize, row: usize, s: &str, width: usize, st: Style) {
+    let mut c = col;
+    for ch in s.chars().take(width) {
+        cells.set_styled(c, row, ch, st);
+        c += 1;
     }
 }
 

@@ -53,7 +53,7 @@ pub use meter::{Meter, Segment};
 pub use sparkline::Sparkline;
 pub use target::Target;
 pub use theme::{cell_color, Ramp, Theme};
-pub use widget::{card, Size, Widget};
+pub use widget::{card, card_frame, Size, TitleAlign, Widget};
 
 /// Lo stile del testo di una cella (rimando: `tabula`), cosi' un componente
 /// non inventa un secondo tipo di colore.
@@ -78,6 +78,6 @@ pub mod prelude {
     pub use crate::target::Target;
     pub use crate::textual;
     pub use crate::theme::{cell_color, Ramp, Theme};
-    pub use crate::widget::{card, Size, Widget};
+    pub use crate::widget::{card, card_frame, Size, TitleAlign, Widget};
     pub use crate::{Cells, Color, Style};
 }

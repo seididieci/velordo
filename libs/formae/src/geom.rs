@@ -41,6 +41,18 @@ impl PxRect {
         }
     }
 
+    /// L'intersezione con `other` (vuoto se non si sovrappongono).
+    pub fn intersect(self, other: PxRect) -> PxRect {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.right().min(other.right());
+        let y1 = self.bottom().min(other.bottom());
+        if x1 <= x0 || y1 <= y0 {
+            return PxRect::default();
+        }
+        PxRect::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
     /// Spostato di `dx`, `dy`.
     pub fn translate(self, dx: i32, dy: i32) -> PxRect {
         PxRect {
@@ -201,5 +213,35 @@ mod tests {
         let full = m.full();
         assert_eq!((full.cols, full.rows), (10, 5));
         assert_eq!((m.px().w, m.px().h), (100, 110));
+    }
+
+    #[test]
+    fn intersect_sovrapposti() {
+        let a = PxRect::new(10, 10, 50, 50);
+        let b = PxRect::new(30, 30, 50, 50);
+        let i = a.intersect(b);
+        assert_eq!((i.x, i.y, i.w, i.h), (30, 30, 30, 30));
+    }
+
+    #[test]
+    fn intersect_contenuto() {
+        let a = PxRect::new(10, 10, 50, 50);
+        let b = PxRect::new(20, 20, 10, 10);
+        let i = a.intersect(b);
+        assert_eq!((i.x, i.y, i.w, i.h), (20, 20, 10, 10));
+    }
+
+    #[test]
+    fn intersect_disgiunti() {
+        let a = PxRect::new(10, 10, 10, 10);
+        let b = PxRect::new(30, 30, 10, 10);
+        assert!(a.intersect(b).is_empty());
+    }
+
+    #[test]
+    fn intersect_tocco_bordo() {
+        let a = PxRect::new(10, 10, 10, 10);
+        let b = PxRect::new(20, 10, 10, 10);
+        assert!(a.intersect(b).is_empty());
     }
 }

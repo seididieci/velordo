@@ -616,12 +616,13 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   `saturating_sub(origine tile)` → il logo ripartiva dall'angolo della tile.
   Ora `put_char` prende `bg_ready`: con la banda del wallpaper già presente
   applica **solo** il bg (opaco copre, traslucido tinge, pagina lascia il
-  wallpaper) e **mai** ricompone l'immagine. Sopra: il monitor ha **un solo
-  pannello traslucido** (`TH.card` = surface `#121622` a `0xF0` ≈94%,
-  `PANEL_ALPHA`); `draw` riempie tutta la tela con quel bg, le card sono toppe
-  trasparenti con lo stesso colore, la tabella è testo sopra → overlay sul
-  wallpaper (continuo, attenuato). A `0xD6` (84%) il logo traspare nelle celle
-  vuote e la dashboard perde contrasto: `PANEL_ALPHA` è la leva (ADR-0106).
+  wallpaper) e **mai** ricompone l'immagine. Sopra: il monitor ha **una sola
+  superficie opaca per card** (`TH.card` = `#121622` opaco, alpha 0xFF);
+  `draw` riempie header/footer con quella banda opaca, le card sono toppe
+  piene e la tabella è testo sopra → il wallpaper sta **intorno** alle card,
+  non dentro. `PANEL_ALPHA` (0xF0) resta solo come valore documentato per una
+  GUI futura: nella TUI il bg di cella traslucido non viaggia nell'SGR a 24 bit,
+  quindi una "card trasparente" via celle non esiste.
   **Tabella stile btop**: bordo box-drawing, **selezione a tutta riga**
   (`fill_styled`), **scrollbar a celle** (track/thumb accent, niente toppa),
   **scroll `j`/`k`** (`offset` insegue `sel`), niente `›`. **Repaint pieno a
@@ -635,7 +636,7 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   `rows-1` righe (`invalidate_rows`), l'ultima resta `(' ', BLACK)` in `cur` e
   `shown` → mai emessa.
 - **Componenti grafici GTUI (ADR-0106)**: la palette della reference e' un
-  **tema** (page `#0B0D14`, `surface`/card `#121622` a `0xF0`, text `#E8EBF2`,
+  **tema** (page `#0B0D14`, `surface`/card `#121622` **opaco** (alpha 0xFF), text `#E8EBF2`,
   dim `#8D96A8`, border `#4A5470`, grid `#1E2438`, track `#2A3350`, accent
   `#5B7CFF`, accent2 `#8B5CF6`, accent3 `#C45CFF`, select `#1E2750`, tinte per
   testo `#8FA6FF`/`#B197FC`/`#DA9AFF`) e la **scala di carico** e'
@@ -646,22 +647,31 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   cella per valore), `Bar`; il **contratto** e' `Widget` (`cells()` in CELLE,
   `draw` a pixel, `draw_cells` fallback a testo, `label` alt-text). `pictura`
   ha in piu' `lerp` e `Canvas::arc` (AA 4x4, angolo in permille di giro con
-  `atan2` intero a tabella di 8 segmenti: **niente `libm`**). Monitor: barra
-  superiore con le card (focus con `Tab`/`1`-`3`, `focus=` in coda al marker),
-  card CPU (chart + sparkline + meter), card MEM (gauge + legenda + meter +
-  heatstrip della storia), tabella con **meter a blocchi per riga**
-  (`textual::progress`) e selezione `select` + `▶`; la demo `gtui` usa gli
-  stessi componenti. **Trappole**: una toppa **dentro** una card deve
-  ridipingere il fondo (`TH.card`) nel proprio rect — le celle coperte da una
-  toppa **non ricevono il fondo della cella** (ADR-0099), quindi un grafico
-  trasparente lascia vedere la **pagina** (bug visto subito, risolto con
-  `card_patch`); se la toppa di fondo cambia va **rispedito tutto** (la nuova
-  coprirebbe le piccole, che rispetto a `sent` risultano identiche); i meter a
-  celle dentro una tabella vanno **senza traccia** (col fondo `track` ogni
-  riga diventa una fascia piena e la selezione sparisce); `▣` (U+25A3) **non
-  c'e'** in Maple Mono (il logo usa `■`) mentre blocchi, braille e
-  box-drawing ci sono tutti; l'etichetta di un gauge e' **testo di cella**,
-  non pixel (chi manda solo la toppa la scrive a parte).
+  `atan2` intero a tabella di 8 segmenti: **niente `libm`**). Monitor: header
+  opaco con `Tab`/`1`-`3` (`focus=` in coda al marker), card CPU (chart 0-100‰
+  + meter), card MEM (gauge + legenda + **una** barra segmentata),
+  tabella PROC con **meter a blocchi per riga** (`textual::progress`),
+  **sparkline MEM/60s per processo** e selezione `select` + `▶`; la demo
+  `gtui` usa gli stessi componenti. **Card = `card_frame`** (`formae::widget`):
+  bordo **grafico** a pixel **a metà della cella di confine** (bordo sx a
+  `r.x+cell_w/2`, bordo sup a `r.y+1.5*cell_h-2` = centro cella 1, bordo inf a
+  `r.y+h-cell_h/2`: padding esterno e interno di mezza cella) +
+  **titolo nella cella 2**, con la linea superiore disegnata **in segmenti**
+  (buco di **una cella** prima e dopo il testo: non tocca i glifi) e i bordi
+  laterali che chiudono gli **angoli** (da `by0_top` a `by1-1`); il valore e'
+  a **due celle dal bordo destro** e il suo buco e' clampato a `bx1 - cell_w/2`
+  (mezza cella di linea chiude l'angolo in alto a destra)
+  (`TitleAlign::{Left,Center,Right}`) + `value` a destra; ritorna il rect
+  interno (dalla cella 2) dove disegnare il contenuto. **Trappole**: la card
+  e' una superficie **opaca** e il contenuto si disegna **dentro** il rect
+  interno — le celle coperte da una toppa **non ricevono il fondo della cella**
+  (ADR-0099), quindi un grafico trasparente lascerebbe vedere la **pagina**;
+  se la toppa di card cambia va **rispedito tutto** (la nuova coprirebbe le
+  sotto-toppe, che rispetto a `sent` risultano identiche); i meter a celle
+  dentro una tabella vanno **senza traccia** (col fondo `track` ogni riga
+  diventa una fascia piena e la selezione sparisce); `▣` (U+25A3) **non c'e'**
+  in Maple Mono (il logo usa `■`) mentre blocchi, braille e box-drawing ci
+  sono tutti; l'etichetta di un gauge e' **testo di cella**, non pixel.
 - **QoS della console (Q1, ADR-0101)**: il frame si disegna **quando serve**,
   non a ogni write. `libs/term::frame::FrameClock` (puro, unit test host):
   scadenza assoluta in tick del PIT, periodo = `FRAME_COST_DUTY (4) x costo
