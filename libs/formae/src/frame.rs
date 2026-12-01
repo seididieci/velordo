@@ -255,6 +255,28 @@ impl Target for PatchTarget<'_> {
         self.canvas
             .line(a.0 as usize, a.1 as usize, b.0 as usize, b.1 as usize, t.max(1) as usize, c);
     }
+
+    fn arc(
+        &mut self,
+        center: (u32, u32),
+        radius: u32,
+        thickness: u32,
+        from: u32,
+        to: u32,
+        c: Color,
+    ) {
+        let cx = center.0.saturating_sub(self.origin_px.x);
+        let cy = center.1.saturating_sub(self.origin_px.y);
+        self.canvas.arc(
+            cx as usize,
+            cy as usize,
+            radius as usize,
+            thickness as usize,
+            from,
+            to,
+            c,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +285,11 @@ mod tests {
     use crate::bar::Bar;
     use crate::chart::Chart;
     use crate::fmt::percent;
+    use crate::gauge::Gauge;
+    use crate::heatstrip::Heatstrip;
+    use crate::meter::{Meter, Segment};
+    use crate::sparkline::Sparkline;
+    use crate::theme::Ramp;
 
     fn toppa(metrics: Metrics, rect: CellRect, f: impl FnOnce(&mut PatchTarget)) -> Pixels {
         let mut frame = Frame::new(metrics);
@@ -380,5 +407,259 @@ mod tests {
             d2
         );
         assert_eq!(frame.cells_ref().cell(3, 0), ' ');
+    }
+
+    // ── Componenti della palette GTUI (ADR-0106) ──
+
+    fn th() -> crate::theme::Theme {
+        crate::theme::Theme::GTUI
+    }
+
+    /// I pixel non trasparenti della toppa (il "disegnato").
+    fn ink(p: &Pixels) -> usize {
+        let mut n = 0;
+        for y in 0..p.h {
+            for x in 0..p.w {
+                if p.pixel(x, y).unwrap_or(0) != 0 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn sparkline_dentro_il_rect_e_area() {
+        let m = Metrics::new(128, 36, 10, 22);
+        let rect = CellRect::new(4, 2, Sparkline::CELLS.cols, 1);
+        let px = rect.px(&m);
+        let samples = [10u64, 40, 20, 80, 60, 100, 30, 70, 50, 90, 20, 40];
+        let p = toppa(m, rect, |t| {
+            let spark = Sparkline::new(&samples, th().accent)
+                .with_max(100)
+                .with_area(th().area_top());
+            spark.draw(t, px);
+        });
+        assert_eq!((p.w, p.h), (px.w as usize, px.h as usize));
+        // La serie massima tocca il bordo alto, quella minima il fondo.
+        assert!(ink(&p) > 0, "la sparkline non ha disegnato niente");
+        // Sotto i 2 px di larghezza il componente non scrive niente.
+        let vuoto = toppa(m, CellRect::new(0, 0, 2, 1), |t| {
+            Sparkline::new(&samples, th().accent).draw(t, PxRect::new(0, 0, 1, m.cell_h));
+        });
+        assert_eq!(ink(&vuoto), 0, "con 1 px non si disegna");
+    }
+
+    #[test]
+    fn sparkline_compatta_i_campioni() {
+        // 100 campioni in 60 px: si tiene il massimo per colonna, il picco non
+        // sparisce.
+        let m = Metrics::new(128, 36, 10, 22);
+        let mut samples = [0u64; 100];
+        samples[57] = 1000;
+        let rect = CellRect::new(0, 0, 6, 1);
+        let px = rect.px(&m);
+        let p = toppa(m, rect, |t| {
+            Sparkline::new(&samples, th().accent)
+                .with_max(1000)
+                .with_thickness(1)
+                .draw(t, px);
+        });
+        // Il picco e' a meta' larghezza: c'e' inchiostro nella riga in alto
+        // della toppa (la linea 1 px arriva al massimo).
+        let mut top_ink = 0;
+        for x in 0..p.w {
+            if p.pixel(x, 0).unwrap_or(0) != 0 {
+                top_ink += 1;
+            }
+        }
+        assert!(top_ink > 0, "il picco e' sparito nella compattazione");
+    }
+
+    #[test]
+    fn meter_partizione_esatta_dei_segmenti() {
+        let m = Metrics::new(128, 36, 10, 22);
+        let rect = CellRect::new(0, 0, Meter::CELLS.cols, 1);
+        let px = rect.px(&m);
+        let a = th().accent;
+        let b = th().accent2;
+        // 300 + 200 su 1000: il primo confine al 30% della larghezza.
+        let segs = [Segment::new(300, a), Segment::new(200, b)];
+        let p = toppa(m, rect, |t| {
+            Meter::new(&segs, th().track).with_max(1000).draw(t, px);
+        });
+        let xa = (px.w * 300 / 1000) as usize;
+        let xb = (px.w * 500 / 1000) as usize;
+        assert_eq!(p.pixel(xa.saturating_sub(1), 0), Some(a), "dentro il primo");
+        assert_eq!(p.pixel(xa, 0), Some(b), "il secondo parte esatto al 30%");
+        assert_eq!(p.pixel(xb.saturating_sub(1), 0), Some(b));
+        assert_eq!(p.pixel(xb, 0), Some(th().track), "oltre: la traccia");
+        assert_eq!(p.pixel(px.w as usize - 1, 0), Some(th().track));
+    }
+
+    #[test]
+    fn gauge_anello_con_valore_ed_etichetta() {
+        let m = Metrics::new(128, 36, 10, 22);
+        let rect = CellRect::new(4, 2, Gauge::CELLS.cols, Gauge::CELLS.rows);
+        let px = rect.px(&m);
+        let p = toppa(m, rect, |t| {
+            Gauge::new(500, th().accent, th().track)
+                .with_label("50%", th().pen(th().text))
+                .draw(t, px);
+        });
+        let cx = (px.w / 2) as usize;
+        let cy = (px.h / 2) as usize;
+        // Il centro e' trasparente (anello, non cerchio pieno).
+        assert_eq!(p.pixel(cx, cy - m.cell_h as usize / 2), Some(0));
+        // Il vertice alto ha il **valore** (inizio dell'arco)...
+        assert_eq!(p.pixel(cx, 2), Some(th().accent), "vertice alto");
+        // ...il fondo (180°, **fine** dell'arco) e' ancora valore (estremo
+        // incluso)...
+        assert_eq!(p.pixel(cx, px.h as usize - 2), Some(th().accent), "fondo");
+        // ...e oltre (225°, in basso a sinistra) resta la traccia.
+        let q = (cx - 27, cy + 27);
+        assert_eq!(p.pixel(q.0, q.1), Some(th().track), "225 gradi");
+        // L'etichetta e' nelle celle della toppa (il testo e' cella, non pixel).
+        let mut frame = Frame::new(m);
+        frame.patch(rect, |t| {
+            Gauge::new(500, th().accent, th().track)
+                .with_label("50%", th().pen(th().text))
+                .draw(t, px);
+        });
+        let cells = frame.cells_ref();
+        let mut txt = alloc::string::String::new();
+        for i in 0..Gauge::CELLS.cols as usize {
+            txt.push(cells.cell(rect.col as usize + i, rect.row as usize + 1));
+        }
+        assert!(txt.contains("50%"), "etichetta = {:?}", txt);
+    }
+
+    #[test]
+    fn heatstrip_una_cella_per_valore() {
+        let m = Metrics::new(128, 36, 10, 22);
+        let rect = CellRect::new(0, 0, 8, 1);
+        let px = rect.px(&m);
+        let values = [0u64, 100, 200, 300, 400, 500, 600, 1000];
+        let p = toppa(m, rect, |t| {
+            Heatstrip::new(&values, Ramp::HEAT)
+                .with_max(1000)
+                .draw(t, px);
+        });
+        // Otto celle piene: il colore cambia da cella a cella (rampa) e la
+        // prima cella e' lo stop piu' scuro.
+        let cw = m.cell_w as usize;
+        assert_eq!(p.pixel(0, 0), Some(Ramp::HEAT.stops[0]));
+        assert_ne!(p.pixel(0, 0), p.pixel(7 * cw, 0), "la rampa non cambia");
+        // Nessun buco fra le celle (la striscia e' continua).
+        for i in 0..8 {
+            assert_ne!(p.pixel(i * cw, 11), Some(0), "buco nella cella {}", i);
+        }
+    }
+
+    #[test]
+    fn chart_griglia_e_base_sotto_la_serie() {
+        let m = Metrics::new(128, 36, 10, 22);
+        let rect = CellRect::new(0, 0, Chart::CELLS.cols, Chart::CELLS.rows);
+        let px = rect.px(&m);
+        let samples = [0u64; 16];
+        let p = toppa(m, rect, |t| {
+            // Serie tutta a zero: l'area non copre niente, la griglia si'.
+            Chart::card(&samples, &th()).with_max(1000).draw(t, px);
+        });
+        // Un quarto e tre quarti: i pixel della griglia ci sono (tratteggio).
+        for y in [px.h / 4, px.h * 3 / 4] {
+            let mut n = 0;
+            for x in 0..p.w {
+                if p.pixel(x, y as usize).unwrap_or(0) != 0 {
+                    n += 1;
+                }
+            }
+            assert!(n > 0, "griglia assente alla riga {}", y);
+        }
+        // La base tratteggiata sta a meta' altezza, nel colore del bordo.
+        let mid = (px.h / 2) as usize;
+        let mut base = 0;
+        for x in 0..p.w {
+            if p.pixel(x, mid) == Some(th().border) {
+                base += 1;
+            }
+        }
+        assert!(base > 0, "base tratteggiata assente");
+        // Le righe non si toccano: fra due tratteggi c'e' un vuoto.
+        let mut vuoti = 0;
+        for x in 0..p.w {
+            if p.pixel(x, mid) == Some(0) {
+                vuoti += 1;
+            }
+        }
+        assert!(vuoti > 0, "la base non e' tratteggiata");
+    }
+
+    #[test]
+    fn contratto_misure_e_etichette() {
+        use crate::widget::Widget;
+        // Le misure della reference, in **celle** (il font resta Maple Mono:
+        // i pixel li da' il target, non una tabella).
+        assert_eq!(Chart::CELLS, crate::widget::Size::new(37, 5));
+        assert_eq!(Sparkline::CELLS, crate::widget::Size::new(12, 1));
+        assert_eq!(Meter::CELLS, crate::widget::Size::new(37, 1));
+        assert_eq!(Gauge::CELLS, crate::widget::Size::new(10, 4));
+        assert_eq!(Heatstrip::CELLS, crate::widget::Size::new(37, 1));
+        // Ogni componente sa descriversi: il colore non e' l'unica
+        // informazione (alt-text e screen reader).
+        let samples = [1u64, 2, 3];
+        let mut s = alloc::string::String::new();
+        Widget::label(
+            &Sparkline::new(&samples, th().accent).with_max(10),
+            &mut s,
+        )
+        .unwrap();
+        assert!(s.contains("sparkline") && s.contains('3'), "label = {}", s);
+        let mut s = alloc::string::String::new();
+        let segs = [Segment::new(5, th().accent)];
+        Widget::label(&Meter::new(&segs, th().track).with_max(10), &mut s).unwrap();
+        assert!(s.contains("5 su 10"), "label = {}", s);
+        let mut s = alloc::string::String::new();
+        Widget::label(&Gauge::new(640, th().accent, th().track), &mut s).unwrap();
+        assert!(s.contains("64%"), "label = {}", s);
+        let mut s = alloc::string::String::new();
+        Widget::label(&Heatstrip::new(&samples, Ramp::HEAT), &mut s).unwrap();
+        assert!(s.contains("3 valori"), "label = {}", s);
+        let mut s = alloc::string::String::new();
+        exec_label(&Chart::card(&samples, &th()), &mut s);
+        assert!(s.contains("grafico"), "label = {}", s);
+    }
+
+    fn exec_label(w: &dyn crate::widget::Widget, s: &mut dyn core::fmt::Write) {
+        w.label(s).unwrap();
+    }
+
+    #[test]
+    fn fallback_a_testo_dentro_la_toppa() {
+        // Il contratto: lo stesso componente sa disegnarsi **a celle** (una
+        // tabella, un terminale senza toppe). Qui il meter e la sparkline.
+        let m = Metrics::new(40, 6, 10, 22);
+        let mut frame = Frame::new(m);
+        frame.begin();
+        let rect = CellRect::new(0, 0, 10, 1);
+        let segs = [Segment::new(500, th().accent)];
+        Meter::new(&segs, th().track)
+            .with_max(1000)
+            .draw_cells(frame.cells(), rect, &th());
+        assert_eq!(frame.cells_ref().cell(0, 0), '█');
+        assert_eq!(frame.cells_ref().cell(9, 0), ' ');
+        let samples = [0u64, 10, 0, 10];
+        Sparkline::new(&samples, th().accent)
+            .with_max(10)
+            .draw_cells(frame.cells(), CellRect::new(0, 1, 2, 1), &th());
+        // Braille: il carattere e' nel blocco U+2800..28FF (non un tofu).
+        let ch = frame.cells_ref().cell(0, 1) as u32;
+        assert!(
+            (0x2800..=0x28FF).contains(&ch),
+            "fallback sparkline = U+{:04X}",
+            ch
+        );
+        // Il fallback non disegna toppe: nessuna patch nel frame.
+        assert_eq!(frame.patches().len(), 0);
     }
 }

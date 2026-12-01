@@ -133,3 +133,4 @@
 - [ADR-0103: micro-ottimizzazioni del percorso caldo — blend e `hexdump`](./adr/0103-micro-ottimizzazioni-percorso-caldo.md)
 - [ADR-0104: fast path del modello — il testo normale si scrive a run](./adr/0104-fast-path-modello-run.md)
 - [ADR-0105: mailbox di sessione a 4 pagine (Q4)](./adr/0105-mailbox-4-pagine.md)
+- [ADR-0106: componenti grafici comuni (GTUI) — palette unica, controlli, fallback a testo](./adr/0106-componenti-grafici-gtui.md)

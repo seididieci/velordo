@@ -339,6 +339,73 @@ impl Canvas {
         }
     }
 
+    /// Arco di **corona circolare**, antialiasato con 4×4 sub-campioni.
+    ///
+    /// `from`/`to` sono permille di giro con **0 = ore 12** e senso orario
+    /// (`from <= to`, `to - from <= 1000`); `radius` e' la linea di mezzeria e
+    /// `thickness` lo spessore. A `from = 0, to = 1000` e' un anello chiuso:
+    /// e' cosi' che il `Gauge` disegna traccia e valore. Un angolo a caso
+    /// sarebbe una polilinea a scalini; qui la copertura e' per sub-campione e
+    /// l'angolo si calcola **una volta per pixel** (al centro), non 16 volte.
+    pub fn arc(
+        &mut self,
+        cx: usize,
+        cy: usize,
+        radius: usize,
+        thickness: usize,
+        from: u32,
+        to: u32,
+        c: Color,
+    ) {
+        if alpha(c) == 0 || radius == 0 || thickness == 0 {
+            return;
+        }
+        let from = from.min(1000);
+        let to = to.min(1000);
+        let span = to.saturating_sub(from);
+        if span == 0 {
+            return;
+        }
+        // Mezzo spessore in ottavi di pixel: il test e' su distanze al quadrato
+        // (niente radici).
+        let half8 = thickness as i64 * 4;
+        let r8 = radius as i64 * 8;
+        let inner2 = (r8 - half8).max(0).pow(2);
+        let outer2 = (r8 + half8).pow(2);
+        let ext = radius + thickness / 2 + 1;
+        let x0 = cx.saturating_sub(ext);
+        let y0 = cy.saturating_sub(ext);
+        let x1 = cx.saturating_add(ext).saturating_add(1).min(self.w);
+        let y1 = cy.saturating_add(ext).saturating_add(1).min(self.h);
+        let full = span >= 1000;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let mut cov = 0u32;
+                for sy in 0..4i64 {
+                    for sx in 0..4i64 {
+                        let dx = 8 * x as i64 + 2 * sx + 1 - 8 * cx as i64;
+                        let dy = 8 * y as i64 + 2 * sy + 1 - 8 * cy as i64;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 >= inner2 && d2 <= outer2 {
+                            cov += 1;
+                        }
+                    }
+                }
+                if cov == 0 {
+                    continue;
+                }
+                if !full {
+                    let a = angle_permille(x as i64 - cx as i64, y as i64 - cy as i64);
+                    let rel = (a + 1000 - from) % 1000;
+                    if rel > span {
+                        continue;
+                    }
+                }
+                self.put_cov(x, y, c, cov);
+            }
+        }
+    }
+
     /// Un pixel con copertura `cov` (0..=16): moltiplica l'alpha del colore.
     fn put_cov(&mut self, x: usize, y: usize, c: Color, cov: u32) {
         if cov == 0 {
@@ -350,6 +417,15 @@ impl Canvas {
 }
 
 /// Interpolazione lineare fra due colori (`t` 0..=255), alpha compreso.
+///
+/// E' il ponte fra due stop di una **rampa** (la striscia di calore, la scala
+/// di carico) e fra due colori del tema: chi disegna non inventa miscele.
+pub fn lerp(a: Color, b: Color, t: u32) -> Color {
+    lerp_color(a, b, t)
+}
+
+/// Interpolazione lineare interna (la stessa di [`lerp`], usata dal gradiente
+/// verticale piu' in alto in questo file).
 fn lerp_color(a: Color, b: Color, t: u32) -> Color {
     let t = t.min(255);
     let mut out = 0u32;
@@ -380,6 +456,74 @@ fn corner_coverage(i: usize, j: usize, r: usize) -> u32 {
         }
     }
     inside
+}
+
+/// Angolo in **permille di giro** (0 = ore 12, senso orario) di una direzione
+/// in coordinate schermo (`y` cresce verso il basso).
+///
+/// Aritmetica intera, niente `atan2` (che in `core` non c'e'): la tangente si
+/// cerca in una tabella di 8 segmenti da 5.625°, quindi l'errore e' sotto un
+/// permille di giro — su un raggio di 30 px meno di 0.2 px, invisibile.
+fn angle_permille(dx: i64, dy: i64) -> u32 {
+    if dx == 0 && dy == 0 {
+        return 0;
+    }
+    let u = dx; // verso destra
+    let v = -dy; // verso l'alto
+    // Base del quadrante e correzione (in permille) verso l'interno.
+    let (base, off) = if v >= 0 {
+        if u >= 0 {
+            if v >= u {
+                (0i64, atan45(u, v))
+            } else {
+                (250, -atan45(v, u))
+            }
+        } else {
+            let a = -u;
+            if v >= a {
+                (1000, -atan45(a, v))
+            } else {
+                (750, atan45(v, a))
+            }
+        }
+    } else {
+        let b = -v;
+        if u >= 0 {
+            if u >= b {
+                (250, atan45(b, u))
+            } else {
+                (500, -atan45(u, b))
+            }
+        } else {
+            let a = -u;
+            if b >= a {
+                (500, atan45(a, b))
+            } else {
+                (750, -atan45(b, a))
+            }
+        }
+    };
+    (base + off).rem_euclid(1000) as u32
+}
+
+/// Tangenti dei 9 bordi dei segmenti (passo 5.625°), in millesimi.
+const TAN8: [i64; 9] = [0, 99, 199, 303, 414, 535, 668, 821, 1000];
+
+/// `atan(num / den)` in permille di giro, per `0 <= num <= den` (cioe' 0..45°).
+fn atan45(num: i64, den: i64) -> i64 {
+    if den <= 0 {
+        return 125;
+    }
+    let r = (num.clamp(0, den) * 1000) / den; // 0..=1000 (la tangente)
+    let mut k = 0usize;
+    while k < 8 && r > TAN8[k + 1] {
+        k += 1;
+    }
+    let (lo, hi) = (TAN8[k], TAN8[k + 1]);
+    let inner = if hi > lo { (r - lo) * 1000 / (hi - lo) } else { 0 };
+    // 8 segmenti da 125‰ di giro: `inner` e' la frazione del segmento.
+    let units = k as i64 * 125 + inner * 125 / 1000;
+    units / 8
 }
 
 #[cfg(test)]
@@ -543,5 +687,85 @@ mod tests {
         assert_eq!(c.pixel(2, 2), Some(FG));
         assert_eq!(c.pixel(4, 0), Some(FG));
         assert_eq!(c.pixel(0, 0), Some(BG));
+    }
+
+    #[test]
+    fn angoli_di_riferimento() {
+        // 0 = ore 12, 250 = ore 3, 500 = ore 6, 750 = ore 9.
+        assert_eq!(angle_permille(0, -5), 0);
+        assert_eq!(angle_permille(5, 0), 250);
+        assert_eq!(angle_permille(0, 5), 500);
+        assert_eq!(angle_permille(-5, 0), 750);
+        // Diagonali: 45° = 125, 135° = 375, 225° = 625, 315° = 875.
+        for (dx, dy, want) in [
+            (5i64, -5i64, 125u32),
+            (5, 5, 375),
+            (-5, 5, 625),
+            (-5, -5, 875),
+        ] {
+            let got = angle_permille(dx, dy);
+            assert!(
+                got.abs_diff(want) <= 2,
+                "direzione ({}, {}): {} invece di {}",
+                dx,
+                dy,
+                got,
+                want
+            );
+        }
+    }
+
+    #[test]
+    fn anello_intero() {
+        let mut c = Canvas::new(20, 20, 0);
+        c.arc(10, 10, 6, 2, 0, 1000, FG);
+        // Vertice alto, destro, basso e sinistro: tutti dipinti.
+        for (x, y) in [(10, 4), (16, 10), (10, 16), (4, 10)] {
+            let a = alpha(c.pixel(x, y).unwrap());
+            assert!(a > 200, "punto ({}, {}) alpha {}", x, y, a);
+        }
+        // Centro e angoli della tela: intatti (e' un anello, non un cerchio).
+        assert_eq!(c.pixel(10, 10), Some(0));
+        assert_eq!(c.pixel(0, 0), Some(0));
+    }
+
+    #[test]
+    fn arco_parziale_e_antialias() {
+        let mut c = Canvas::new(20, 20, 0);
+        // Mezzo giro: da ore 12 a ore 6 passando per destra (0..500).
+        c.arc(10, 10, 6, 2, 0, 500, FG);
+        assert!(alpha(c.pixel(10, 4).unwrap()) > 200, "vertice alto");
+        assert!(alpha(c.pixel(16, 10).unwrap()) > 200, "destra");
+        assert!(alpha(c.pixel(10, 16).unwrap()) > 200, "fondo (fine arco)");
+        assert_eq!(c.pixel(4, 10), Some(0), "sinistra: fuori dall'arco");
+        // Il bordo dell'anello e' antialiasato: c'e' un pixel con alpha
+        // parziale (ne' 0 ne' 255).
+        let mut parziale = false;
+        for y in 0..20 {
+            for x in 0..20 {
+                let a = alpha(c.pixel(x, y).unwrap());
+                if a > 0 && a < 255 {
+                    parziale = true;
+                }
+            }
+        }
+        assert!(parziale, "nessun pixel di bordo antialiasato");
+        // Arco vuoto o fuori scala: non disegna.
+        let mut d = Canvas::new(8, 8, 0);
+        d.arc(4, 4, 3, 2, 500, 500, FG);
+        d.arc(4, 4, 0, 2, 0, 1000, FG);
+        d.arc(4, 4, 3, 0, 0, 1000, FG);
+        assert_eq!(d.bytes().iter().filter(|&&b| b != 0).count(), 0);
+    }
+
+    #[test]
+    fn lerp_fra_due_colori() {
+        assert_eq!(lerp(BG, FG, 0), BG);
+        assert_eq!(lerp(BG, FG, 255), FG);
+        let (r, g, b) = parts(lerp(BG, FG, 128));
+        assert!(r > 100 && r < 160 && g == 0 && b == 0, "meta': {}", r);
+        // Anche l'alpha si interpola (le aree dei grafici).
+        let a = lerp(with_alpha(FG, 0), with_alpha(FG, 200), 128);
+        assert!(alpha(a) > 80 && alpha(a) < 120, "alpha {}", alpha(a));
     }
 }

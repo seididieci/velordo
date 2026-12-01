@@ -5768,3 +5768,52 @@ invariati a ogni passo.
 **Verifica**: unit 257/257, gate `[gate] PASS` (6 righe + 33/33),
 `run-tui-tests.sh` PASS (20), `run-monitor-tests.sh` PASS (13),
 `run-desktop-tests.sh` PASS, `run-qos-tests.sh` PASS su `bg.bmp` e `font.ttf`.
+
+## G1 — Componenti grafici GTUI: palette della reference e controlli (ADR-0106)
+
+**Da dove nasce.** La reference visiva (`GTUI — System Monitor, componenti e
+dialogo`) non era solo un colore: erano una **palette con i ruoli**, una
+**scala di carico** e cinque controlli con la loro misura in celle. Il codice
+aveva il meccanismo (ADR-0100) ma il look era una riga guida approssimativa e
+il monitor si portava una barra verde.
+
+**Le decisioni.** (1) La palette diventa un **tema** e i colori hanno un nome
+che è un ruolo (`page`, `surface`, `card`, `text`, `dim`, `border`, `grid`,
+`track`, `accent`/`accent2`/`accent3`, `select`, tinte per testo). (2) Le
+soglie passano alla **scala di carico**: `< 600‰` blu, `< 850‰` viola, poi
+magenta — verde/giallo/rosso spariscono, e il valore resta **scritto** accanto
+al colore (il colore non è mai l'unica informazione). (3) I controlli si
+spostano in `formae` con un **contratto**: misura in celle, disegno a pixel,
+**fallback a testo** (blocchi in ottavi, braille a due colonne per cella),
+alt-text, bordo di focus. (4) `pictura` guadagna `lerp` e un `arc`
+antialiasato; l'angolo è un `atan2` **intero** a tabella di otto segmenti
+(niente `libm` in `no_std`) calcolato **una volta per pixel**.
+
+**La trappola che ha cambiato il disegno delle card.** Il primo tentativo è
+stato "una toppa di fondo per card + tante sotto-toppe piccole": sul
+framebuffer il grafico mostrava la **pagina** invece della card. La ragione è
+in ADR-0099: una cella coperta da una toppa **non riceve il fondo della
+cella** (una cella vuota sopra una toppa non si ridipinge), quindi i pixel
+trasparenti di una sotto-toppa lasciano vedere il fondo della *sessione*, non
+la card sotto. Conclusione: **ogni sotto-toppa si ridipinge il fondo nel
+proprio rettangolo** (`card_patch`), e la toppa di fondo si rispedisce solo
+quando cambia — ma quando cambia va rispedito **tutto**, o la nuova copre le
+piccole che, rispetto all'ultimo invio, risultano identiche.
+
+**Numeri.** Toppe per tick: **~1,0 MB** con una toppa per card (tutto il
+contenuto in un buffer) → **~445 KB** con fondo statico + sotto-toppe
+(`patches=8`), perché il grafico che anima resta la voce dominante. Unit test
+host: **283** (erano 257; +15 in `pictura` fra arco e interpolazione, +23 in
+`formae` fra controlli, fallback, tema e contratto). `run-monitor-tests.sh`
+**15/15** (due check nuovi: il gauge della card MEM è dipinto, `Tab` cambia la
+card in focus), `run-tui-tests.sh` PASS con la demo `gtui` ricostruita sopra i
+componenti (stessi marker, stesse toppe nella cronologia).
+
+**Il font non si tocca.** Maple Mono NF ha blocchi (32/32), braille (256/256) e
+box-drawing (128/128); **manca `▣`** (U+25A3), quindi il logo della barra è
+`■`. Le misure della reference restano in **celle**: i pixel li dà il target
+(`grid`/`measure`), così la cella reale 10×22 non entra nei numeri dei
+componenti.
+
+**Verifica**: unit 283/283, `run-monitor-tests.sh` PASS (15), `run-tui-tests.sh`
+PASS (20), gate `[gate] PASS` (6 righe + 33/33 della shell).

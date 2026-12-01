@@ -50,4 +50,11 @@ pub trait Target {
 
     /// Segmento spesso `t` pixel.
     fn line(&mut self, a: (u32, u32), b: (u32, u32), t: u32, c: Color);
+
+    /// Arco di corona circolare, antialiasato: `center` in coordinate del
+    /// target, `radius` di mezzeria, `thickness` di spessore, `from`/`to` in
+    /// **permille di giro** (0 = ore 12, senso orario; `to - from <= 1000`).
+    /// E' la primitiva del `Gauge`: un anello disegnato a segmenti sarebbe una
+    /// scalinata.
+    fn arc(&mut self, center: (u32, u32), radius: u32, thickness: u32, from: u32, to: u32, c: Color);
 }

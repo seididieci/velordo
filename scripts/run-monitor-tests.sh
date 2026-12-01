@@ -197,25 +197,49 @@ for y in range(y0, y1):
     for x in range(x0, x1):
         o = base + x * 3
         r, g, bl = pa[o], pa[o + 1], pa[o + 2]
-        if (r, g, bl) != (7, 7, 12):
+        # Il fondo della sessione e' Midnight (#0B0D14, ADR-0106): tutto cio'
+        # che non lo e' viene dalla card (toppa + testo).
+        if (r, g, bl) != (0x0B, 0x0D, 0x14):
             drawn += 1
         if pa[o:o + 3] != pb[o:o + 3]:
             moved += 1
             if y >= 100:
                 core += 1
 
-def green_bar_Y(px, w, h):
-    # Y della barra MEM (verde) nella meta' destra: deve restare **fissa** fra
-    # due frame (se la griglia scrolla, la toppa "sale" e questo cambia).
-    for y in range(0, min(h, 400)):
-        for x in range(640, min(w, 1280)):
+def mem_bar_Y(px, w, h):
+    # Y del meter MEM dentro la card di destra: deve restare **fissa** fra due
+    # frame (se la griglia scrolla, la toppa "sale" e questo cambia). Il colore
+    # e' quello della **scala di carico** (blu/viola/magenta, ADR-0106): il
+    # meter e' una toppa opaca, quindi il pixel a schermo e' esattamente il
+    # colore del tema. Si cerca una **striscia** lunga (>= 40 px) sotto la riga
+    # del titolo: un bordo di card e' una riga a tutta larghezza e non conta.
+    scale = {(0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
+    x0 = int(w * 0.55)
+    for y in range(60, min(h, 420)):
+        run = 0
+        for x in range(x0, w - 20):
             o = (y * w + x) * 3
-            r, g, bl = px[o], px[o + 1], px[o + 2]
-            if g > 140 and r < 160 and bl < 200 and g > r + 40:
-                return y
+            if (px[o], px[o + 1], px[o + 2]) in scale:
+                run += 1
+                if run >= 40:
+                    return y
+            else:
+                run = 0
     return -1
 
-print(drawn, moved, core, green_bar_Y(pa, w, h), green_bar_Y(pb, w, h))
+def gauge_ink(px, w, h):
+    # L'anello del gauge (card MEM, 10x4 celle in alto a destra): traccia e
+    # valore sono colori del tema, quindi si contano esattamente.
+    ring = {(0x2A, 0x33, 0x50), (0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
+    n = 0
+    for y in range(60, min(h, 200)):
+        for x in range(650, min(w, 780)):
+            o = (y * w + x) * 3
+            if (px[o], px[o + 1], px[o + 2]) in ring:
+                n += 1
+    return n
+
+print(drawn, moved, core, mem_bar_Y(pa, w, h), mem_bar_Y(pb, w, h), gauge_ink(pa, w, h))
 PY
 )"
 CARD_DRAWN="$(printf '%s' "$PIXELS" | cut -d' ' -f1)"
@@ -223,8 +247,18 @@ CHART_MOVED="$(printf '%s' "$PIXELS" | cut -d' ' -f2)"
 CHART_CORE="$(printf '%s' "$PIXELS" | cut -d' ' -f3)"
 MEM_BAR_Y1="$(printf '%s' "$PIXELS" | cut -d' ' -f4)"
 MEM_BAR_Y2="$(printf '%s' "$PIXELS" | cut -d' ' -f5)"
+GAUGE_INK="$(printf '%s' "$PIXELS" | cut -d' ' -f6)"
 echo "[mon] pixel: card dipinta=$CARD_DRAWN, grafico mosso=$CHART_MOVED (corpo=$CHART_CORE) in 3 s"
 echo "[mon] barra MEM: y=$MEM_BAR_Y1 -> $MEM_BAR_Y2 (deve restare fissa)"
+echo "[mon] gauge MEM: $GAUGE_INK px dell'anello"
+
+# 5c. **Focus** (contratto ADR-0106: tutto raggiungibile con Tab): la card in
+#     focus cambia e il marker lo dice.
+FOCUS_BEFORE="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*focus=//' || true)"
+send_mon 'sendkey tab'
+sleep 2
+FOCUS_AFTER="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*focus=//' || true)"
+echo "[mon] focus: ${FOCUS_BEFORE:-?} -> ${FOCUS_AFTER:-?}"
 
 # 6. `q` esce e il prompt torna.
 send_mon 'sendkey q'
@@ -275,6 +309,10 @@ if [ "${CHART_MOVED:-0}" -gt 50 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "il grafico si muove da solo ($CHART_MOVED px cambiati in 3 s, corpo $CHART_CORE)" "$ok"
 if [ -n "${MEM_BAR_Y1:-}" ] && [ "${MEM_BAR_Y1}" = "${MEM_BAR_Y2:-x}" ] && [ "${MEM_BAR_Y1}" != "-1" ]; then ok=1; else ok=0; fi
 check "la barra MEM resta ferma (y=$MEM_BAR_Y1 = $MEM_BAR_Y2; la griglia non scorre)" "$ok"
+if [ "${GAUGE_INK:-0}" -gt 300 ] 2>/dev/null; then ok=1; else ok=0; fi
+check "il gauge della card MEM e' dipinto ($GAUGE_INK px dell'anello)" "$ok"
+if [ -n "${FOCUS_AFTER:-}" ] && [ "${FOCUS_BEFORE:-x}" != "${FOCUS_AFTER}" ]; then ok=1; else ok=0; fi
+check "Tab cambia la card in focus (${FOCUS_BEFORE:-?} -> ${FOCUS_AFTER:-?})" "$ok"
 if [ "${PROMPT_NOW:-0}" -ge 1 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "uscita e ritorno al prompt" "$ok"
 if [ "${EXIT_OK:-0}" = "1" ]; then ok=1; else ok=0; fi

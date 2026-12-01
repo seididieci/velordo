@@ -617,11 +617,11 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   Ora `put_char` prende `bg_ready`: con la banda del wallpaper già presente
   applica **solo** il bg (opaco copre, traslucido tinge, pagina lascia il
   wallpaper) e **mai** ricompone l'immagine. Sopra: il monitor ha **un solo
-  pannello traslucido** (`TH.card` blu scuro `#0E1222` a `0xD6` ≈84%,
+  pannello traslucido** (`TH.card` = surface `#121622` a `0xF0` ≈94%,
   `PANEL_ALPHA`); `draw` riempie tutta la tela con quel bg, le card sono toppe
   trasparenti con lo stesso colore, la tabella è testo sopra → overlay sul
-  wallpaper (continuo, attenuato). A 84% il logo traspare nelle celle vuote:
-  alzare `PANEL_ALPHA` lo attenua.
+  wallpaper (continuo, attenuato). A `0xD6` (84%) il logo traspare nelle celle
+  vuote e la dashboard perde contrasto: `PANEL_ALPHA` è la leva (ADR-0106).
   **Tabella stile btop**: bordo box-drawing, **selezione a tutta riga**
   (`fill_styled`), **scrollbar a celle** (track/thumb accent, niente toppa),
   **scroll `j`/`k`** (`offset` insegue `sel`), niente `›`. **Repaint pieno a
@@ -634,6 +634,34 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   coperto dalla card, barra RAM che sale). Il monitor riempie e invalida
   `rows-1` righe (`invalidate_rows`), l'ultima resta `(' ', BLACK)` in `cur` e
   `shown` → mai emessa.
+- **Componenti grafici GTUI (ADR-0106)**: la palette della reference e' un
+  **tema** (page `#0B0D14`, `surface`/card `#121622` a `0xF0`, text `#E8EBF2`,
+  dim `#8D96A8`, border `#4A5470`, grid `#1E2438`, track `#2A3350`, accent
+  `#5B7CFF`, accent2 `#8B5CF6`, accent3 `#C45CFF`, select `#1E2750`, tinte per
+  testo `#8FA6FF`/`#B197FC`/`#DA9AFF`) e la **scala di carico** e'
+  blu/viola/magenta (`Theme::level`: 600/850) — niente piu'
+  verde/giallo/rosso. Controlli in `formae`: `Chart` a modi (griglia sui
+  quarti, base tratteggiata, area `accent2` al 25%, linea 2 px), `Sparkline`
+  inline, `Meter` a segmenti contigui, `Gauge` ad anello, `Heatstrip` (una
+  cella per valore), `Bar`; il **contratto** e' `Widget` (`cells()` in CELLE,
+  `draw` a pixel, `draw_cells` fallback a testo, `label` alt-text). `pictura`
+  ha in piu' `lerp` e `Canvas::arc` (AA 4x4, angolo in permille di giro con
+  `atan2` intero a tabella di 8 segmenti: **niente `libm`**). Monitor: barra
+  superiore con le card (focus con `Tab`/`1`-`3`, `focus=` in coda al marker),
+  card CPU (chart + sparkline + meter), card MEM (gauge + legenda + meter +
+  heatstrip della storia), tabella con **meter a blocchi per riga**
+  (`textual::progress`) e selezione `select` + `▶`; la demo `gtui` usa gli
+  stessi componenti. **Trappole**: una toppa **dentro** una card deve
+  ridipingere il fondo (`TH.card`) nel proprio rect — le celle coperte da una
+  toppa **non ricevono il fondo della cella** (ADR-0099), quindi un grafico
+  trasparente lascia vedere la **pagina** (bug visto subito, risolto con
+  `card_patch`); se la toppa di fondo cambia va **rispedito tutto** (la nuova
+  coprirebbe le piccole, che rispetto a `sent` risultano identiche); i meter a
+  celle dentro una tabella vanno **senza traccia** (col fondo `track` ogni
+  riga diventa una fascia piena e la selezione sparisce); `▣` (U+25A3) **non
+  c'e'** in Maple Mono (il logo usa `■`) mentre blocchi, braille e
+  box-drawing ci sono tutti; l'etichetta di un gauge e' **testo di cella**,
+  non pixel (chi manda solo la toppa la scrive a parte).
 - **QoS della console (Q1, ADR-0101)**: il frame si disegna **quando serve**,
   non a ogni write. `libs/term::frame::FrameClock` (puro, unit test host):
   scadenza assoluta in tick del PIT, periodo = `FRAME_COST_DUTY (4) x costo
@@ -1174,14 +1202,14 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
 ./scripts/run-desktop-tests.sh   # tileprobe + keybinding del DE via monitor
 
 # Monitor di sistema (M4, ADR-0100, FUORI dal gate: prende la tela della sessione)
-./scripts/run-monitor-tests.sh   # 1 Hz senza tasti, pausa, sort, selezione, pixel, uscita
+./scripts/run-monitor-tests.sh   # 1 Hz senza tasti, pausa, sort, selezione, Tab/focus, gauge, pixel, uscita
 
 # QoS della console (Q1, ADR-0101, FUORI dal gate: timing/CPU): hexdump 5,2 MB,
 # coalescing, duty cycle (gap), quota di disegno <= 40%, schermo che avanza
 ./scripts/run-qos-tests.sh
 
 # Unit test host dei crate condivisi (FUORI dal gate: millisecondi, no boot)
-./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: chart/barra/history/fmt, ADR-0100), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid, term::surface: 257 test
+./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: palette, chart/sparkline/meter/gauge/heatstrip/barra, fallback a testo, ADR-0100/0106), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid, term::surface: 283 test
 
 # Test in QEMU (output seriale, esce con Ctrl-C)
 ./run.sh

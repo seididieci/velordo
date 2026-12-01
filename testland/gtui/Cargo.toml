@@ -8,6 +8,7 @@ edition = "2024"
 [dependencies]
 civis = { path = "../../libs/civis" }
 pictura = { path = "../../libs/pictura" }
+formae = { path = "../../libs/formae" }
 
 [profile.dev]
 panic = "abort"
