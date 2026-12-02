@@ -371,12 +371,12 @@ fn draw(model: &mut Model, frame: &mut Frame, bg: &mut Vec<usize>) {
     // ── Riga 0: header opaco (tutto il monitor) ──
     draw_header(model, frame, cols);
 
-    // ── Riga 1: spazio (pagina visibile, niente fill) ──
-
-    // ── Righe 2..10: due card affiancate ──
-    // Due colonne sempre (>= 80 colonne), una colonna se troppo stretto.
+    // ── Righe 1..9: due card affiancate ──
+    // Niente riga vuota sotto l'header: il margine lo dà il bordo grafico di
+    // `card_frame` (mezza cella esterna + mezza interna). Due colonne sempre
+    // (>= 80 colonne), una colonna se troppo stretto.
     let card_h: u16 = 9;
-    let y0: u16 = 2;
+    let y0: u16 = 1;
     let last_text_row = usable.saturating_sub(2); // sopra il footer
 
     let two_col = cols >= 80;
@@ -389,7 +389,7 @@ fn draw(model: &mut Model, frame: &mut Frame, bg: &mut Vec<usize>) {
             CellRect::new(w, y0, cols - w, card_h),
             bg,
         );
-        let py = y0 + card_h + 1;
+        let py = y0 + card_h;
         if last_text_row > py + 3 {
             draw_proc_card(
                 model,
@@ -400,9 +400,9 @@ fn draw(model: &mut Model, frame: &mut Frame, bg: &mut Vec<usize>) {
         }
     } else {
         draw_cpu_card(model, frame, CellRect::new(0, y0, cols, card_h), bg);
-        let my = y0 + card_h + 1;
+        let my = y0 + card_h;
         draw_mem_card(model, frame, CellRect::new(0, my, cols, card_h), bg);
-        let py = my + card_h + 1;
+        let py = my + card_h;
         if last_text_row > py + 3 {
             draw_proc_card(
                 model,
@@ -934,7 +934,7 @@ fn main_loop() -> ! {
                 let bytes = p.canvas.bytes();
                 if let Some(s) = sess {
                     if sent[i].as_slice() != bytes {
-                        let _ = s.patch(
+                        let r = s.patch(
                             rect.col,
                             rect.row,
                             rect.cols,
@@ -942,9 +942,11 @@ fn main_loop() -> ! {
                             bytes,
                             b"monitor",
                         );
-                        sent[i].clear();
-                        sent[i].extend_from_slice(bytes);
-                        sent_bytes += bytes.len();
+                        if r.is_ok() {
+                            sent[i].clear();
+                            sent[i].extend_from_slice(bytes);
+                            sent_bytes += bytes.len();
+                        }
                     }
                 }
             }

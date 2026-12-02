@@ -249,6 +249,12 @@ pub struct Grid {
     /// Byte occupati dalle toppe (griglia + cronologia): e' la **misura** che
     /// il server usa per il tetto solo-rifiuto, mai per evincere.
     patch_bytes: usize,
+    /// Generazione delle toppe: incrementa a **ogni** toppa entrata in griglia,
+    /// anche quando **sostituisce** una toppa della stessa misura (il grafico
+    /// del monitor a ogni tick). Il server la usa per sapere che c'e' qualcosa
+    /// da ridisegnare: i byte totali non cambiano in quel caso, quindi non
+    /// bastano a distinguere "toppa nuova" da "toppa riscritta".
+    patch_gen: u64,
     dirty: Dirty,
 }
 
@@ -278,6 +284,7 @@ impl Grid {
             cursor_visible: true,
             segments: Vec::new(),
             patch_bytes: 0,
+            patch_gen: 0,
             dirty: Dirty::none(),
         }
     }
@@ -647,6 +654,7 @@ impl Grid {
         }
         self.dirty.mark(0, row);
         self.dirty.mark(self.cols.saturating_sub(1), row);
+        self.patch_gen = self.patch_gen.wrapping_add(1);
         true
     }
 
@@ -655,9 +663,28 @@ impl Grid {
         self.segments.get(row).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
+    /// Byte occupati da un segmento esistente alla posizione `(row, col, cells)`,
+    /// oppure `0` se non c'e'. Usato da `patch_begin` per non contare due volte
+    /// i byte di una toppa che sta per essere **sostituita** (stessa misura:
+    /// `patch_bytes` non cambia, quindi il tetto `PATCH_MAX_BYTES` non va
+    /// superato per una sostituzione).
+    pub fn segment_bytes_at(&self, row: usize, col: usize, cells: usize) -> usize {
+        self.segments
+            .get(row)
+            .and_then(|v| v.iter().find(|s| s.col == col && s.cells == cells))
+            .map(|s| s.bytes())
+            .unwrap_or(0)
+    }
+
     /// Byte occupati dalle toppe (griglia + cronologia).
     pub fn patch_bytes(&self) -> usize {
         self.patch_bytes
+    }
+
+    /// Generazione delle toppe: cambia a ogni toppa entrata in griglia, anche
+    /// quando ne **sostituisce** una della stessa misura (i byte non cambiano).
+    pub fn patch_gen(&self) -> u64 {
+        self.patch_gen
     }
 
     /// Butta tutte le toppe (uscita dalla tela alternativa, resize).
@@ -1405,6 +1432,44 @@ mod tests {
         // Ripetere quella a destra non tocca quella a sinistra.
         assert!(g.put_segment(0, seg(5, 2, 8)));
         assert_eq!((g.segments_at(0).len(), g.patch_bytes()), (2, 40));
+    }
+
+    #[test]
+    fn la_generazione_conta_anche_la_sostituzione() {
+        // Il server decide se ridisegnare dalla generazione: una toppa
+        // **riscritta** con la stessa misura non cambia i byte totali (il
+        // grafico del monitor a ogni tick), ma deve risultare nuova — senza,
+        // lo schermo resta fermo fino al primo resize.
+        let mut g = Grid::new(8, 2);
+        let g0 = g.patch_gen();
+        assert!(g.put_segment(0, seg(0, 4, 32)));
+        assert!(g.patch_gen() > g0);
+        let g1 = g.patch_gen();
+        let bytes = g.patch_bytes();
+        assert!(g.put_segment(0, seg(0, 4, 32)));
+        assert_eq!(g.patch_bytes(), bytes, "la misura non cambia");
+        assert!(g.patch_gen() > g1, "ma la generazione si'");
+        // Una toppa rifiutata (fuori griglia) non conta.
+        let g2 = g.patch_gen();
+        assert!(!g.put_segment(0, seg(7, 2, 8)));
+        assert_eq!(g.patch_gen(), g2);
+    }
+
+    #[test]
+    fn segment_bytes_at_trova_la_toppa_della_riga() {
+        // Il server lo usa per non contare due volte i byte di una toppa che
+        // sta per essere sostituita: deve trovare il segmento **della riga**
+        // giusta, con la stessa `(col, cells)`, e 0 altrove.
+        let mut g = Grid::new(8, 3);
+        assert_eq!(g.segment_bytes_at(0, 0, 4), 0);
+        assert!(g.put_segment(0, seg(0, 4, 32)));
+        assert!(g.put_segment(1, seg(0, 4, 64)));
+        assert_eq!(g.segment_bytes_at(0, 0, 4), 32);
+        assert_eq!(g.segment_bytes_at(1, 0, 4), 64);
+        assert_eq!(g.segment_bytes_at(2, 0, 4), 0, "riga senza toppa");
+        assert_eq!(g.segment_bytes_at(0, 1, 4), 0, "colonna diversa");
+        assert_eq!(g.segment_bytes_at(0, 0, 2), 0, "celle diverse");
+        assert_eq!(g.segment_bytes_at(9, 0, 4), 0, "riga fuori griglia");
     }
 
     // ── Scroll O(1) (Q2a, ADR-0102) ──────────────────────────────────

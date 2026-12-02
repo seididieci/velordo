@@ -5894,3 +5894,91 @@ bordo a metà cella + titolo nella cella 2 + linea in segmenti con buco.
 scala fissa 0-1000 il grafico e' piu' piatto ma corretto), `run-tui-tests.sh`
 PASS, gate invariato.
 
+## G1.3 — Grafico CPU: area violetta, griglia verticale piu' fitta
+
+**Da dove nasce.** Con la scala fissa 0-1000 il grafico era corretto ma piatto
+e monocromatico; la reference ha l'area in violetto (`accent2`) e una griglia
+verticale piu' fitta dei quarti.
+
+**Le decisioni.** (1) `Chart` guadagna `with_grid_vertical_count(n)`: la
+griglia verticale non e' piu' cablata sui quarti (`1..4`), il default resta 4
+e il monitor chiede **8 divisioni**. (2) La card CPU disegna l'area con
+`TH.accent2` → `with_alpha(TH.accent2, 0x10)`, la linea con `TH.accent`, il
+bordo tratteggiato con `TH.border_for(focused)` e la griglia orizzontale con
+`TH.grid`. Il grafico occupa tutta l'altezza interna della card (sotto il
+sottotitolo), senza la barra del carico che stava in fondo.
+
+**Verifica**: unit host 291, `run-monitor-tests.sh` 21/21, gate PASS. Lo
+screenshot dell'utente mostra pero' l'area del grafico **vuota**: il difetto
+del tick successivo e' in G1.4.
+
+## G1.4 — Il grafico si muove a ogni tick: `patch_gen`, tetto dei byte, layout
+
+**Da dove nasce.** Due difetti distinti si sommavano. (1) L'utente: "il
+grafico inizia ad aggiornarsi solo se la tile viene ridimensionata"; in una
+tile nuova (o dopo un resize) funzionava, in sessione 0 no. (2) Chiesto il
+restyling, l'area violetta non compariva e i gap verticali erano larghi.
+
+**Il primo difetto, misurato.** La strumentazione temporanea (`[dbg] patch
+send` con hash della toppa, `[dbg] patch_data` con `committed` e `gen`) ha
+detto subito dove si rompeva la catena: il monitor **inviava** la toppa del
+grafico a ogni tick (hash diverso), ma la console rispondeva `committed=false`
+per sempre e non chiamava `render()`. Due cause, entrambe nel commit:
+
+- **La generazione non bastava.** `Grid::patch_gen` esiste (G1.2) e conta
+  anche la **sostituzione** di una toppa della stessa misura, ma il confronto
+  era `patch_bytes()` — a byte invariati lo schermo restava fermo. Ora la
+  console confronta `patch_gen` prima/dopo ogni `SESS_PATCH_DATA`.
+- **Il tetto rifiutava le sostituzioni.** `Session::patch_begin` controllava
+  `patch_bytes() + total > PATCH_MAX_BYTES` senza togliere i byte del
+  segmento che stava per essere sostituito: con le tre toppe del frame a
+  ~8,3 MB (tetto 8 MiB) **ogni** tick successivo veniva rifiutato
+  (`patch rejected`), e il client — che faceva `let _ =` — aggiornava la
+  cache `sent[i]` come se fosse andata, quindi non ritentava mai. Il controllo
+  ora sottrae i byte esistenti su **tutte le righe** della patch
+  (`Grid::segment_bytes_at` per riga — la prima versione ne sottraeva una
+  sola e sembrava non funzionare), e il client aggiorna `sent[i]` solo su
+  successo.
+
+**Il secondo difetto (layout).** Header a riga 0, poi una riga vuota, le card
+a riga 2, un'altra riga vuota, la tabella a riga 12: con il padding strutturale
+di `card_frame` (bordo a 1,5 celle) i gap sembravano doppi. Ora le card stanno
+a **riga 1** e la tabella a **riga 10** (`py = y0 + card_h`): i margini li dà
+solo il bordo grafico, e la tabella guadagna 2 righe.
+
+**Il terzo difetto (tetto), trovato dallo screenshot.** Compattato il layout, a
+170×62 celle la card PROC è 2 righe più alta: le tre toppe a superficie piena
+del monitor misurano 807.840 + 538.560 + 7.330.400 = **8.677 KB**, sopra gli
+8 MiB del tetto → la toppa della card veniva rifiutata e la lista processi
+restava **senza bordo** (le celle di testo ci sono, il frame no; sotto
+traspariva il wallpaper). `PATCH_MAX_BYTES` sale a **16 MiB** (copre anche
+2560×1440, ~13,7 MB): è un guardrail di rifiuto, non un budget — la memoria
+realmente occupata resta quella che l'app manda.
+
+**Il test che mancava.** La suite del monitor girava a 127×36, dove le tre
+toppe stanno in 3,58 MB: il difetto era invisibile. Ora (1) `run.sh` accetta
+`GPU_GEOM=WxH` (opt-in, solo con virtio-gpu) per riprodurre la geometria
+reale, e (2) `run-monitor-tests.sh` **calcola** le coordinate dalle celle
+dichiarate dal monitor (`[monitor] start CxR`) invece di cablare 4/48/626: il
+layout è centrato, quindi a 1364 px di altezza i margini sono 11 e non 4. Tre
+check fallivano a 1700×1364 proprio per quello (pagina, card MEM, header);
+anche il "grafico mosso" guardava la metà sinistra della card, dove a 169
+colonne il grafico è piatto. Nuovo check: **cornice + superficie opaca della
+card PROC** (bordo sopra e sotto a tutta larghezza) — è la regressione vista
+dall'utente, che nessun controllo copriva.
+
+**Verifica**: unit host **294**, `run-monitor-tests.sh` **22/22** a 127×36
+*e* a `GPU_GEOM=1700x1364` (grafico mosso 3280 px a 127×36, 9279 px a
+169×61; bordi PROC interi), `run-tui-tests.sh` PASS, gate PASS
+(6 righe + shell 33/33, zero FAIL/PANIC/FAULT). Prova dell'utente: grafico
+che si aggiorna a ogni tick in sessione 0, senza resize; cornice della lista
+processi tornata.
+
+**Verifica**: unit host **294** (+`toppa_sostituzione_multi_riga_non_sfora_il_tetto`
+in littera, +`segment_bytes_at_troppa_della_riga` in term::grid; il primo
+fallisce se si torna a sottrarre una sola riga: provato A/B),
+`run-monitor-tests.sh` 21/21 (grafico mosso 1271-1488 px, `committed=true` e
+`gen` che sale a ogni tick nel log), `run-tui-tests.sh` PASS, gate PASS
+(6 righe + shell 33/33, zero FAIL/PANIC/FAULT). Prova dell'utente: grafico
+che si aggiorna a ogni tick in sessione 0, senza resize.
+

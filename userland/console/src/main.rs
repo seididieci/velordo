@@ -3234,24 +3234,29 @@ fn real_main(_sp: u64) -> ! {
                                 len,
                             );
                         }
-                        // Il commit e' implicito: se il conteggio e' cambiato,
-                        // la toppa e' entrata nella griglia e va **disegnata**
-                        // subito (nessun altro evento la farebbe comparire).
+                        // Il commit e' implicito: se la **generazione** delle
+                        // toppe e' cambiata, la toppa e' entrata nella griglia
+                        // e va **disegnata** subito (nessun altro evento la
+                        // farebbe comparire). La generazione conta anche la
+                        // **sostituzione** di una toppa della stessa misura —
+                        // il grafico del monitor a ogni tick: li' i byte totali
+                        // non cambiano, quindi il vecchio confronto per byte
+                        // lasciava lo schermo fermo fino a un resize.
                         let before = term
                             .sessions
                             .get(sid)
-                            .map(|s| s.patch_bytes())
+                            .map(|s| s.patch_gen())
                             .unwrap_or(0);
                         let ok = match term.sessions.get_mut(sid) {
                             Some(s) => s.patch_data(msg.w0 as usize, &data),
                             None => false,
                         };
-                        let committed = ok
-                            && term
-                                .sessions
-                                .get(sid)
-                                .map(|s| s.patch_bytes() != before)
-                                .unwrap_or(false);
+                        let after = term
+                            .sessions
+                            .get(sid)
+                            .map(|s| s.patch_gen())
+                            .unwrap_or(0);
+                        let committed = ok && after != before;
                         let _ = civis::reply(SESS_PATCH_DATA, if ok { 0 } else { !0 }, 0);
                         if committed {
                             term.render();

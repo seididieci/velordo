@@ -51,9 +51,15 @@ pub const AUTH_USER_MAX: usize = 32;
 /// Tetto dei byte di **toppe** per sessione (ADR-0099): si controlla
 /// **all'ingresso** di una toppa nuova e si rifiuta (`false`), mai si evince
 /// una toppa gia' presente. Il caso normale (un log con rami disegnati, una
-/// barra, un'icona) sta in poche centinaia di KB; 8 MiB lasciano spazio senza
-/// permettere a un `ThirdParty` di esaurire la memoria da un solo schermo.
-pub const PATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// barra, un'icona) sta in poche centinaia di KB. Il **monitor a schermo
+/// intero** e' l'app che spinge: le sue tre toppe (due card + tabella) sono
+/// superfici piene, e a 170x62 celle (10x22 px) misurano 807.840 + 538.560 +
+/// 7.330.400 = **8.677 KB** — sopra gli 8 MiB con cui il tetto era nato
+/// (misurato a 127x36), quindi la card PROC veniva rifiutata e restava senza
+/// bordo. 16 MiB coprono anche una finestra 2560x1440 (~13,7 MB). Resta un
+/// limite **solo-rifiuto** (memoria realmente occupata = quella che l'app
+/// manda): nessuna eviction, nessun byte parziale.
+pub const PATCH_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Tetto dell'alt-text di una toppa (byte UTF-8): entra nel `w1` di
 /// `SESS_PATCH_BEGIN` (8 bit).
 pub const PATCH_ALT_MAX: usize = 255;
@@ -865,7 +871,24 @@ impl Session {
         if total == 0 || px_h < rows {
             return false;
         }
-        if self.grid.patch_bytes().saturating_add(total) > PATCH_MAX_BYTES {
+        // Il tetto `PATCH_MAX_BYTES` deve tenere conto che una toppa alla
+        // stessa posizione con la stessa misura viene **sostituita**
+        // (`put_segment` sottrae i byte vecchi prima di aggiungere i nuovi):
+        // i byte totali non cambiano, quindi non va conteggiata due volte.
+        // Somma i byte esistenti su **tutte** le righe della patch: una sola
+        // riga non basta (la patch ne copre `rows`), e il conto sbagliato
+        // rifiuta ogni tick a tetto quasi pieno (il grafico "fermo").
+        let mut existing = 0usize;
+        for r in 0..rows {
+            existing += self.grid.segment_bytes_at(row + r, col, cells);
+        }
+        if self
+            .grid
+            .patch_bytes()
+            .saturating_sub(existing)
+            .saturating_add(total)
+            > PATCH_MAX_BYTES
+        {
             return false;
         }
         let n = alt.len().min(PATCH_ALT_MAX);
@@ -940,6 +963,13 @@ impl Session {
     /// Byte di toppe della sessione (griglia + cronologia).
     pub fn patch_bytes(&self) -> usize {
         self.grid.patch_bytes()
+    }
+
+    /// Generazione delle toppe: cambia a ogni toppa entrata in griglia, anche
+    /// quando ne **sostituisce** una della stessa misura (i byte restano
+    /// uguali, la toppa no). Il server la usa per decidere se ridisegnare.
+    pub fn patch_gen(&self) -> u64 {
+        self.grid.patch_gen()
     }
 
     /// Sessione "sporca" di cose da ridisegnare?
@@ -1447,6 +1477,43 @@ mod tests {
         // ...e la prima e' ancora li'.
         assert_eq!(s.patch_bytes(), after_first);
         assert!(dump(&s).contains('A'));
+    }
+
+    #[test]
+    fn toppa_sostituzione_multi_riga_non_sfora_il_tetto() {
+        // Il difetto del monitor a 1 Hz: le toppe riempiono `patch_bytes` quasi
+        // fino al tetto; al tick dopo la **stessa** toppa viene rispedita
+        // (stesse celle, contenuto nuovo) e `patch_begin` la rifiutava: il tetto
+        // contava tutti i byte nuovi senza togliere quelli del segmento che
+        // stava per essere sostituito. E una toppa copre **piu' righe**: vanno
+        // tolti i byte di tutte le righe, non di una sola.
+        let mut s = Session::new(8, 8, 4, None);
+        // Toppa A: 8 celle x 6 righe (6.336.000 byte).
+        let (a_w, a_h) = (12000usize, 132usize);
+        let a_total = a_w * a_h * 4;
+        assert!(s.patch_begin(0, 0, 8, 6, a_w, a_h, b"A"));
+        assert!(s.patch_data(0, &alloc::vec![1u8; a_total]));
+        assert_eq!(s.patch_bytes(), a_total);
+        // Toppa B: 1 cella x 1 riga, riempie il tetto lasciando 512 byte.
+        let b_w = 1024usize;
+        let b_h = (PATCH_MAX_BYTES - a_total - 512) / (b_w * 4);
+        let b_total = b_w * b_h * 4;
+        assert!(s.patch_begin(1, 0, 1, 1, b_w, b_h, b"B"));
+        assert!(s.patch_data(0, &alloc::vec![2u8; b_total]));
+        let full = s.patch_bytes();
+        assert_eq!(PATCH_MAX_BYTES - full, 512, "quasi pieno: {}", full);
+        // La STESSA toppa A rispedita: e' una sostituzione, i byte non crescono.
+        assert!(
+            s.patch_begin(0, 0, 8, 6, a_w, a_h, b"Z"),
+            "una toppa che sostituisce se stessa non deve sforare il tetto"
+        );
+        assert!(s.patch_data(0, &alloc::vec![3u8; a_total]));
+        assert_eq!(s.patch_bytes(), full, "la sostituzione non cambia il totale");
+        let d = dump(&s);
+        assert!(d.contains('Z'), "la toppa sostituita non e' entrata: {:?}", d);
+        // Una toppa **nuova** che non ci sta: rifiutata all'ingresso.
+        assert!(!s.patch_begin(2, 0, 1, 1, 1024, 8, b"C"));
+        assert_eq!(s.patch_bytes(), full);
     }
 
     #[test]

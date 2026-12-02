@@ -116,6 +116,14 @@ if ! wait_for '[monitor] start' 60; then
 fi
 START_LINE="$(grep -aF '[monitor] start' "$LOG" | tail -1 || true)"
 echo "[mon] avvio: $START_LINE"
+# Geometria della griglia (dal marker): il layout e' **centrato** con celle
+# intere, quindi i margini dipendono dalla risoluzione (a 1700x1364 sono 5 e
+# 11 px, non 4). Le coordinate dei check pixel si calcolano da qui, mai da
+# numeri fissi — o il test passa solo a 1280x800 (dove e' nato).
+MON_COLS="$(printf '%s' "$START_LINE" | sed -n 's/.*start \([0-9]*\)x\([0-9]*\).*/\1/p')"
+MON_ROWS="$(printf '%s' "$START_LINE" | sed -n 's/.*start \([0-9]*\)x\([0-9]*\).*/\2/p')"
+: "${MON_COLS:=127}" "${MON_ROWS:=36}"
+echo "[mon] griglia ${MON_COLS}x${MON_ROWS} celle"
 sleep 1
 
 # 2. I valori si aggiornano **da soli** (nessun tasto): almeno 3 tick in 5 s.
@@ -166,8 +174,10 @@ rm -f "$SHOT1" "$SHOT2"
 send_mon "screendump $SHOT1"
 sleep 3
 send_mon "screendump $SHOT2"
-PIXELS="$(python3 - "$SHOT1" "$SHOT2" <<'PY'
+PIXELS="$(python3 - "$SHOT1" "$SHOT2" "$MON_COLS" "$MON_ROWS" <<'PY'
 import sys
+
+CW, CH = 10, 22   # Maple Mono a 16 px: la cella delle misure del tema
 
 def load(path):
     try:
@@ -182,22 +192,27 @@ def load(path):
 
 a = load(sys.argv[1])
 b = load(sys.argv[2])
+cols, rows = int(sys.argv[3]), int(sys.argv[4])
 if a is None or b is None:
-    print("0 0")
+    print("0 0 0 -1 -1 0")
     raise SystemExit
 w, h, pa = a
 _, _, pb = b
-# Regione della card CPU (in alto a sinistra, 127x36 celle 10x22 -> la card e'
-# 63x8 celle = 630x176 px, a partire da y=44).
-x0, x1 = 4, min(w, 626)
-y0, y1 = 48, min(h, 216)
-drawn = 0     # pixel non-wallpaper (la card e' disegnata)
+# Il layout e' **centrato** (celle intere): il margine dipende dalla
+# risoluzione. La card CPU va da `ox` al bordo fra le due card (3/5 delle
+# colonne); il resto e' la card MEM.
+ox = (w - cols * CW) // 2
+oy = (h - rows * CH) // 2
+cpu_x1 = ox + (cols * 3 // 5) * CW
+top = oy + 4 * CH          # sotto titolo e sottotitolo
+x0, x1 = ox + 4, cpu_x1 - 4
+y0, y1 = oy + 2 * CH, oy + 10 * CH
+drawn = 0     # pixel non-pagina (la card e' disegnata)
 moved = 0     # pixel cambiati fra i due frame (il grafico si anima)
-core = 0      # pixel cambiati nel **corpo** del grafico (sotto l'etichetta):
-              # prova che la linea avanza, non solo che cambia il valore "13%"
-for y in range(y0, y1):
+core = 0      # pixel cambiati nel **corpo** del grafico (sotto l'etichetta)
+for y in range(y0, min(y1, h)):
     base = y * w * 3
-    for x in range(x0, x1):
+    for x in range(x0, min(x1, w)):
         o = base + x * 3
         r, g, bl = pa[o], pa[o + 1], pa[o + 2]
         # Il fondo della sessione e' Midnight (#0B0D14, ADR-0106): tutto cio'
@@ -206,10 +221,10 @@ for y in range(y0, y1):
             drawn += 1
         if pa[o:o + 3] != pb[o:o + 3]:
             moved += 1
-            if y >= 100:
+            if y >= top:
                 core += 1
 
-def mem_bar_Y(px, w, h):
+def mem_bar_Y(px):
     # Y del meter MEM dentro la card di destra: deve restare **fissa** fra due
     # frame (se la griglia scrolla, la toppa "sale" e questo cambia). Il colore
     # e' quello della **scala di carico** (blu/viola/magenta, ADR-0106): il
@@ -217,10 +232,9 @@ def mem_bar_Y(px, w, h):
     # colore del tema. Si cerca una **striscia** lunga (>= 40 px) sotto la riga
     # del titolo: un bordo di card e' una riga a tutta larghezza e non conta.
     scale = {(0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
-    x0 = int(w * 0.55)
-    for y in range(60, min(h, 420)):
+    for y in range(oy + 3 * CH, min(h, oy + 10 * CH)):
         run = 0
-        for x in range(x0, w - 20):
+        for x in range(cpu_x1 + 20, w - 20):
             o = (y * w + x) * 3
             if (px[o], px[o + 1], px[o + 2]) in scale:
                 run += 1
@@ -230,19 +244,19 @@ def mem_bar_Y(px, w, h):
                 run = 0
     return -1
 
-def gauge_ink(px, w, h):
-    # L'anello del gauge (card MEM, 10x4 celle in alto a destra): traccia e
-    # valore sono colori del tema, quindi si contano esattamente.
+def gauge_ink(px):
+    # L'anello del gauge sta nella card MEM, a sinistra della legenda: traccia
+    # e valore sono colori del tema, quindi si contano esattamente.
     ring = {(0x2A, 0x33, 0x50), (0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
     n = 0
-    for y in range(60, min(h, 200)):
-        for x in range(650, min(w, 780)):
+    for y in range(oy + CH, min(h, oy + 8 * CH)):
+        for x in range(cpu_x1, min(w, cpu_x1 + 15 * CW)):
             o = (y * w + x) * 3
             if (px[o], px[o + 1], px[o + 2]) in ring:
                 n += 1
     return n
 
-print(drawn, moved, core, mem_bar_Y(pa, w, h), mem_bar_Y(pb, w, h), gauge_ink(pa, w, h))
+print(drawn, moved, core, mem_bar_Y(pa), mem_bar_Y(pb), gauge_ink(pa))
 PY
 )"
 CARD_DRAWN="$(printf '%s' "$PIXELS" | cut -d' ' -f1)"
@@ -258,8 +272,10 @@ echo "[mon] gauge MEM: $GAUGE_INK px dell'anello"
 # 5d. **Pixel-perfect layout**: pagina intorno, card opache, cornici intere.
 #     Le coordinate non sono hardcoded: si scansiona il framebuffer per
 #     trovare bordo, gauge e barra nelle zone attese.
-LAYOUT="$(python3 - "$SHOT1" <<'PY'
+LAYOUT="$(python3 - "$SHOT1" "$MON_COLS" "$MON_ROWS" <<'PY'
 import sys
+
+CW, CH = 10, 22
 
 def load(path):
     d = open(path, "rb").read()
@@ -268,6 +284,14 @@ def load(path):
     return w, h, parts[3]
 
 w, h, px = load(sys.argv[1])
+cols, rows = int(sys.argv[2]), int(sys.argv[3])
+# Il layout e' **centrato** (celle intere): il margine dipende dalla
+# risoluzione. La card CPU va da `ox` al bordo fra le due card (3/5 colonne).
+ox = (w - cols * CW) // 2
+oy = (h - rows * CH) // 2
+cpu_x1 = ox + (cols * 3 // 5) * CW
+card_bot = oy + 10 * CH
+
 def c(x, y):
     o = (y * w + x) * 3
     return (px[o], px[o + 1], px[o + 2])
@@ -277,12 +301,14 @@ CARD = (0x12, 0x16, 0x22)
 PAGE = (0x0B, 0x0D, 0x14)
 GAUGE = {(0x2A, 0x33, 0x50), (0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
 
-# Riga 1 (spazio fra header e card): pagina visibile.
-page_ok = all(c(x, 30) == PAGE for x in range(200, 400))
+# Riga 1 (spazio fra header e card): pagina visibile, al centro della riga.
+page_y = oy + CH + CH // 2
+page_ok = all(c(x, page_y) == PAGE for x in range(ox + 200, ox + 400))
 
 # Dentro le card: superficie opaca #121622, **nessun** pixel di pagina
-# (il wallpaper non entra). La regione evita i bordi e il contenuto puo'
-# coprire parte del fondo (grafico/testo): si contano i pixel, non uno solo.
+# (il wallpaper non entra). Le regioni stanno **dentro** le card, lontane sia
+# dai bordi sia dalla striscia fra le due (i bordi sono a mezza cella dal rect:
+# fra i due rect resta ~1 cella di pagina).
 def card_surface(x0, x1, y0, y1):
     card = 0
     page = 0
@@ -294,32 +320,32 @@ def card_surface(x0, x1, y0, y1):
                 page += 1
     return card, page
 
-cpu_card, cpu_page = card_surface(20, 700, 90, 200)
-mem_card, mem_page = card_surface(780, 1260, 90, 200)
+cpu_card, cpu_page = card_surface(ox + 20, cpu_x1 - 20, oy + 3 * CH, oy + 9 * CH)
+mem_card, mem_page = card_surface(cpu_x1 + 20, ox + cols * CW - 20, oy + 3 * CH, oy + 9 * CH)
 cpu_in = cpu_card > 100 and cpu_page == 0
 mem_in = mem_card > 100 and mem_page == 0
 
-# Bordo inferiore delle card: trova la riga (y 200..250) con piu' pixel bordo.
+# Bordo inferiore delle card: la riga con piu' pixel bordo attorno al fondo.
 def bottom_border(x0, x1):
     best_n = 0
-    for y in range(200, 250):
+    for y in range(card_bot - 30, min(h, card_bot + 30)):
         n = sum(1 for x in range(x0, x1) if c(x, y) in BORDER)
         if n > best_n:
             best_n = n
     return best_n
 
-cpu_bottom = bottom_border(100, 700)
-mem_bottom = bottom_border(800, 1260)
+cpu_bottom = bottom_border(ox + 100, cpu_x1 - 20)
+mem_bottom = bottom_border(cpu_x1 + 20, ox + cols * CW - 20)
 
-# Header (riga 0, y 4..25): #121622 in un punto lontano dal testo.
-header_ok = c(200, 10) == CARD
+# Header (riga 0): #121622 in un punto lontano dal testo.
+header_ok = c(ox + 200, oy + CH // 2) == CARD
 
-# Barra MEM: striscia di colore scala di carico nella zona MEM (x 700..1260).
+# Barra MEM: striscia di colore scala di carico nella card di destra.
 scale = {(0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
 mem_bar_y = -1
-for y in range(60, min(h, 300)):
+for y in range(oy + 3 * CH, min(h, oy + 10 * CH)):
     run = 0
-    for x in range(700, w - 20):
+    for x in range(cpu_x1 + 20, w - 20):
         if c(x, y) in scale:
             run += 1
             if run >= 40:
@@ -330,12 +356,38 @@ for y in range(60, min(h, 300)):
     if mem_bar_y >= 0:
         break
 
-# Gauge MEM: colori dell'anello nella zona MEM (x 700..950, y 60..170).
+# Gauge MEM: colori dell'anello nella card di destra (a sinistra della legenda).
 gauge_ink = 0
-for y in range(60, 170):
-    for x in range(700, 950):
+for y in range(oy + CH, min(h, oy + 8 * CH)):
+    for x in range(cpu_x1, min(w, cpu_x1 + 15 * CW)):
         if c(x, y) in GAUGE:
             gauge_ink += 1
+
+# Card PROC (riga 10 in giu'): **bordo** superiore e inferiore a tutta
+# larghezza + superficie opaca. E' il check nato dal difetto "la lista
+# processi resta senza cornice": la toppa della card veniva rifiutata dal
+# tetto e restavano solo le celle di testo (il frame e' un pixel, non una
+# cella). Senza questo, un tetto troppo basso passa inosservato.
+proc_y0 = oy + 10 * CH
+proc_bot = oy + 10 * CH + (rows - 13) * CH - CH // 2
+full = (cols * CW - 40) * 8 // 10
+
+def border_row(centre):
+    best_n = 0
+    for y in range(max(0, centre - 20), min(h, centre + 20)):
+        n = sum(1 for x in range(ox + 20, ox + cols * CW - 20) if c(x, y) in BORDER)
+        if n > best_n:
+            best_n = n
+    return best_n
+
+proc_top_n = border_row(proc_y0 + CH + CH // 2 - 2)
+proc_bot_n = border_row(proc_bot)
+proc_card, proc_page = card_surface(
+    ox + 20, ox + cols * CW - 20, proc_y0 + 2 * CH, proc_y0 + 4 * CH
+)
+proc_ok = (
+    proc_top_n >= full and proc_bot_n >= full and proc_card > 1000 and proc_page == 0
+)
 
 print(
     1 if page_ok else 0,
@@ -346,6 +398,9 @@ print(
     1 if header_ok else 0,
     mem_bar_y,
     gauge_ink,
+    proc_top_n,
+    proc_bot_n,
+    1 if proc_ok else 0,
 )
 PY
 )"
@@ -357,7 +412,11 @@ MEM_BOTTOM="$(printf '%s' "$LAYOUT" | cut -d' ' -f5)"
 HEADER_OK="$(printf '%s' "$LAYOUT" | cut -d' ' -f6)"
 MEM_BAR_Y="$(printf '%s' "$LAYOUT" | cut -d' ' -f7)"
 GAUGE_INK="$(printf '%s' "$LAYOUT" | cut -d' ' -f8)"
-echo "[mon] layout: pagina=$PAGE_OK cardCPU=$CPU_IN cardMEM=$MEM_IN bordoCPU=$CPU_BOTTOM/600 bordoMEM=$MEM_BOTTOM/460 header=$HEADER_OK"
+PROC_TOP="$(printf '%s' "$LAYOUT" | cut -d' ' -f9)"
+PROC_BOT="$(printf '%s' "$LAYOUT" | cut -d' ' -f10)"
+PROC_OK="$(printf '%s' "$LAYOUT" | cut -d' ' -f11)"
+echo "[mon] layout: pagina=$PAGE_OK cardCPU=$CPU_IN cardMEM=$MEM_IN bordoCPU=$CPU_BOTTOM bordoMEM=$MEM_BOTTOM header=$HEADER_OK"
+echo "[mon] card PROC: bordo sopra=$PROC_TOP sotto=$PROC_BOT (opaca + cornice: $PROC_OK)"
 echo "[mon] barra MEM: y=$MEM_BAR_Y  gauge MEM: $GAUGE_INK px"
 
 # 5c. **Focus** (contratto ADR-0106: tutto raggiungibile con Tab): la card in
@@ -431,6 +490,8 @@ if [ "${MEM_BOTTOM:-0}" -ge 414 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "il bordo inferiore della MEM card e' intero (>=90%)" "$ok"
 if [ "${HEADER_OK:-0}" = "1" ]; then ok=1; else ok=0; fi
 check "l'header e' opaco #121622 fra le voci" "$ok"
+if [ "${PROC_OK:-0}" = "1" ]; then ok=1; else ok=0; fi
+check "la card PROC ha la cornice e la superficie opaca (sopra ${PROC_TOP:-0}, sotto ${PROC_BOT:-0} px di bordo)" "$ok"
 if [ -n "${FOCUS_AFTER:-}" ] && [ "${FOCUS_BEFORE:-x}" != "${FOCUS_AFTER}" ]; then ok=1; else ok=0; fi
 check "Tab cambia la card in focus (${FOCUS_BEFORE:-?} -> ${FOCUS_AFTER:-?})" "$ok"
 if [ "${PROMPT_NOW:-0}" -ge 1 ] 2>/dev/null; then ok=1; else ok=0; fi

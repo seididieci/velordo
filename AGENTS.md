@@ -603,7 +603,7 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   **E il grafico si fermava dopo ~20 tick per un terzo motivo**: `term::grid::
   put_segment` **accodava** la toppa invece di sostituirla → `patch_bytes`
   cresceva di 443.520 B/tick (la card CPU) e al ~19° superava `PATCH_MAX_BYTES`
-  (8 MiB) → `patch_begin` rifiutava. Ora `put_segment` **sostituisce** un
+  (allora 8 MiB, oggi 16) → `patch_begin` rifiutava. Ora `put_segment` **sostituisce** un
   segmento con la stessa `(col, cells)` (e accoda solo posizioni diverse): ogni
   app che ridisegna una toppa sul posto non accumula.
   **Due ritocchi d'uso**: `Frame::begin()` **azzera la tela a celle**
@@ -642,17 +642,22 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   testo `#8FA6FF`/`#B197FC`/`#DA9AFF`) e la **scala di carico** e'
   blu/viola/magenta (`Theme::level`: 600/850) — niente piu'
   verde/giallo/rosso. Controlli in `formae`: `Chart` a modi (griglia sui
-  quarti, base tratteggiata, area `accent2` al 25%, linea 2 px), `Sparkline`
+  quarti, base tratteggiata, **bordo tratteggiato**, **griglia verticale a N
+  divisioni** via `grid_vertical_count`, area `accent2` al 25%, linea 2 px),
+  `Sparkline`
   inline, `Meter` a segmenti contigui, `Gauge` ad anello, `Heatstrip` (una
   cella per valore), `Bar`; il **contratto** e' `Widget` (`cells()` in CELLE,
   `draw` a pixel, `draw_cells` fallback a testo, `label` alt-text). `pictura`
   ha in piu' `lerp` e `Canvas::arc` (AA 4x4, angolo in permille di giro con
   `atan2` intero a tabella di 8 segmenti: **niente `libm`**). Monitor: header
-  opaco con `Tab`/`1`-`3` (`focus=` in coda al marker), card CPU (chart 0-100‰
-  + meter), card MEM (gauge + legenda + **una** barra segmentata),
-  tabella PROC con **meter a blocchi per riga** (`textual::progress`),
-  **sparkline MEM/60s per processo** e selezione `select` + `▶`; la demo
-  `gtui` usa gli stessi componenti. **Card = `card_frame`** (`formae::widget`):
+  opaco con `Tab`/`1`-`3` (`focus=` in coda al marker), card CPU (chart 0-1000‰
+  ad area violetta `accent2` + linea `accent`, griglia orizzontale e verticale
+  a 8 divisioni, bordo tratteggiato), card MEM (gauge + legenda + **una** barra
+  segmentata), tabella PROC con **meter a blocchi per riga**
+  (`textual::progress`), **sparkline MEM/60s per processo** e selezione
+  `select` + `▶`; la demo `gtui` usa gli stessi componenti. **Layout**: riga 0
+  header, **righe 1..9** le due card, **riga 10 in giu'** la tabella (niente
+  righe vuote: il margine lo danno i bordi grafici). **Card = `card_frame`** (`formae::widget`):
   bordo **grafico** a pixel **a metà della cella di confine** (bordo sx a
   `r.x+cell_w/2`, bordo sup a `r.y+1.5*cell_h-2` = centro cella 1, bordo inf a
   `r.y+h-cell_h/2`: padding esterno e interno di mezza cella) +
@@ -672,6 +677,18 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   diventa una fascia piena e la selezione sparisce); `▣` (U+25A3) **non c'e'**
   in Maple Mono (il logo usa `■`) mentre blocchi, braille e box-drawing ci
   sono tutti; l'etichetta di un gauge e' **testo di cella**, non pixel.
+  **Toppe: commit e tetto (G1.4)** — un'app che ridisegna la stessa toppa a
+  ogni tick (il grafico del monitor) si gioca tutto qui: (a) il commit si
+  misura su `Grid::patch_gen`, che conta anche la **sostituzione** di una
+  toppa della stessa misura (i byte totali non cambiano: `patch_bytes()`
+  lascerebbe lo schermo fermo fino al primo resize); (b) il tetto
+  `PATCH_MAX_BYTES` in `Session::patch_begin` deve **sottrarre i byte esistenti
+  su tutte le righe** della patch (`Grid::segment_bytes_at` per riga: una sola
+  riga non basta e sembra che il fix non funzioni) — altrimenti a tetto quasi
+  pieno ogni tick viene rifiutato; (c) il client aggiorna la cache `sent[i]`
+  **solo** se `patch()` e' `Ok`, o un rifiuto non viene mai ritentato
+  (`let _ =` nasconde il difetto); (d) la strumentazione che lo ha trovato:
+  hash della toppa lato client + `committed`/`gen` lato server.
 - **QoS della console (Q1, ADR-0101)**: il frame si disegna **quando serve**,
   non a ogni write. `libs/term::frame::FrameClock` (puro, unit test host):
   scadenza assoluta in tick del PIT, periodo = `FRAME_COST_DUTY (4) x costo
@@ -914,8 +931,9 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   toppa; la libreria di disegno produce bitmap (una sola, `text` a due teste:
   cella vs font proporzionale); niente toolkit unificato.
   **Toppe (ADR-0099)**: `Segment` per riga che **vive quanto il suo testo**
-  (nessuna eviction; tetto `PATCH_MAX_BYTES` 8 MiB **solo-rifiuto**
-  all'ingresso), alt-text nel dump, `SESS_STATS.w1` le misura; render
+  (nessuna eviction; tetto `PATCH_MAX_BYTES` **16 MiB solo-rifiuto**
+  all'ingresso; era 8 MiB, alzato in G1.4 perche' le tre toppe a superficie
+  piena del monitor a 170x62 misurano 8,68 MB), alt-text nel dump, `SESS_STATS.w1` le misura; render
   fondo → toppe → glifi con `blank_over_patch` (una cella vuota **non**
   ridipinge il fondo sopra la toppa); `Grid::resize` **conserva** le toppe se
   la **larghezza** non cambia (le righe non si spezzano) e le **scarta** se
@@ -1212,7 +1230,8 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
 ./scripts/run-desktop-tests.sh   # tileprobe + keybinding del DE via monitor
 
 # Monitor di sistema (M4, ADR-0100, FUORI dal gate: prende la tela della sessione)
-./scripts/run-monitor-tests.sh   # 1 Hz senza tasti, pausa, sort, selezione, Tab/focus, gauge, pixel, uscita
+./scripts/run-monitor-tests.sh   # 1 Hz senza tasti, pausa, sort, selezione, Tab/focus, gauge, pixel, cornice PROC, uscita
+# GPU_GEOM=1700x1364 ./scripts/run-monitor-tests.sh  # stessa suite alla geometria reale (i check si adattano)
 
 # QoS della console (Q1, ADR-0101, FUORI dal gate: timing/CPU): hexdump 5,2 MB,
 # coalescing, duty cycle (gap), quota di disegno <= 40%, schermo che avanza

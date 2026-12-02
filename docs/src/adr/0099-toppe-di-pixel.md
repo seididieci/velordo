@@ -31,10 +31,13 @@ scrollback *con lui*; quando la cronologia scarta la riga (limite
 separato, nessuna politica che scelga quali toppe valgono: **un log lungo con
 poche toppe per riga non perde niente**.
 
-L'unico tetto è `PATCH_MAX_BYTES` (8 MiB per sessione) e si controlla
+L'unico tetto è `PATCH_MAX_BYTES` (16 MiB per sessione) e si controlla
 **all'ingresso** di una toppa nuova: oltre il tetto la toppa viene **rifiutata**
 (`!0`, l'app decide), **mai** una già presente viene tolta. È un guardrail
 contro un `ThirdParty` che riempie 1000 righe di immagini, non un budget.
+(Il valore è salito da 8 a 16 MiB con G1.4: le tre toppe a superficie piena
+del monitor a schermo intero misurano 8,68 MB a 170×62 celle — una
+sostituzione **non** fa crescere il totale, vedi ADR-0106 §6.1.)
 
 Altre due guardie sono strutturali: la toppa deve stare nella griglia e avere
 una misura coerente con le metriche (`cells*cell_w × rows*cell_h`).

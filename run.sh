@@ -170,6 +170,13 @@ fi
 GPU_DEV=""
 if [ "${VIRTIO_GPU:-1}" = "1" ]; then
     GPU_DEV="-device virtio-gpu-pci,disable-legacy=on"
+    # `GPU_GEOM=WxH` (opt-in, per riprodurre una finestra reale): la geometria
+    # iniziale del scanout. 10x22 px per cella, quindi `GPU_GEOM=1700x1364`
+    # da' una griglia 170x62 — la misura in cui le tre toppe piene del monitor
+    # sfiorano il tetto `PATCH_MAX_BYTES` (ADR-0106 §6.1).
+    if [ -n "${GPU_GEOM:-}" ]; then
+        GPU_DEV="$GPU_DEV,xres=${GPU_GEOM%x*},yres=${GPU_GEOM#*x}"
+    fi
 fi
 # Il **display di default** del sistema e' il terminale pixel (virtio-gpu).
 # Il UI GTK di QEMU mostra la **console 0**: con la VGA presente la console 0

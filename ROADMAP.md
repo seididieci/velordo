@@ -1586,6 +1586,16 @@ hanno un ordine concordato ma **non** una data: si prendono in quest'ordine.
 
 Idee senza trigger (non date, solo su pressione reale).
 
+- [ ] **Monitor: toppe a superficie piena** (ADR-0106 §6.1): a 170×62 celle le
+      tre toppe del monitor sono 8,5 MB e vengono rispedite **a ogni tick**
+      (ogni byte del frame entra nella toppa, testo compreso). Costo accettato
+      a 1 Hz (`cyc/render` ~98 M, ~3% CPU), ma e' il collo se il monitor sale
+      di frequenza o di risoluzione. Trigger: monitor a > 1 Hz, o 4K (dove il
+      tetto di 16 MiB non basta piu'). Strada: cornice + fondo **statici**
+      (rispediti solo su focus/resize) e tabella come **celle** vere, con la
+      riga selezionata come toppa di 1 riga (il fondo `select` di celle vuote
+      sopra una toppa non si dipinge, ADR-0099: per questo oggi si usa
+      `PatchTarget::cells_mut` dentro la toppa).
 - [ ] **Consenso con prompt utente** (ADR-0080, fase 7): dialogo al primo
       avvio di un processo che chiede risorse (rete, hardware), legato alla
       sessione e al ruolo. Prerequisiti: **DE** (meccanismo `musivum` pronto in

@@ -105,7 +105,7 @@ Un arco a segmenti sarebbe una scalinata: a 10 celle di larghezza si vedrebbe.
 
 | componente | pixel | fallback |
 |---|---|---|
-| `Chart` | modi `Area`/`Line`/`Bar`; griglia tratteggiata sui quarti (`grid`), base tratteggiata a meta' (`border`); area `accent2` @ 25% → trasparente; linea **2 px**; glow spento (la reference non ce l'ha) | braille |
+| `Chart` | modi `Area`/`Line`/`Bar`; griglia tratteggiata sui quarti (`grid`), base tratteggiata a meta' (`baseline`), **bordo tratteggiato** (`border_dashed`), **griglia verticale** a N divisioni (`grid_vertical` + `grid_vertical_count`, default 4 = quarti); area `accent2` @ 25% → trasparente; linea **2 px**; glow spento (la reference non ce l'ha) | braille |
 | `Sparkline` | polilinea 2 px su una riga, area opzionale; se i campioni sono piu' delle colonne si tiene il **massimo** per colonna (niente aliasing) | braille |
 | `Meter` | segmenti contigui, confini sui **cumulativi** (`x_i = x0 + cum·w/max`): la somma delle parti e' esattamente la larghezza | blocchi, colore del segmento dominante |
 | `Gauge` | anello (`arc`) traccia + valore, spessore = raggio/3, etichetta centrata a celle intere | etichetta + meter a blocchi |
@@ -115,10 +115,14 @@ Un arco a segmenti sarebbe una scalinata: a 10 celle di larghezza si vedrebbe.
 ### 5. Le app
 
 - **monitor** (`userland/monitor`): barra superiore opaca con titolo, tabs
-  `1 cpu 2 mem 3 proc` e orario/uptime; due card affiancate (CPU sx, MEM dx)
-  con bordo; card CPU (titolo, valore, chart ad area 0-100‰ con griglia e
-  base, meter del carico); card MEM (titolo, valore, gauge ad anello,
-  legenda usata/cache/libera/swap, **una** barra segmentata usata/libera);
+  `1 cpu 2 mem 3 proc` e orario/uptime; **righe 1..9** due card affiancate
+  (CPU sx, MEM dx) con bordo, e **riga 10 in giu'** la tabella PROC: niente
+  righe vuote fra header, card e tabella — il margine lo danno i bordi
+  grafici di `card_frame` (mezza cella esterna + mezza interna). card CPU
+  (titolo, valore, chart ad **area violetta** `accent2` con linea `accent`,
+  griglia orizzontale sui quarti e **verticale a 8 divisioni**, **bordo
+  tratteggiato**, fondo scala fisso 0-1000‰); card MEM (titolo, valore, gauge
+  ad anello, legenda usata/libera, **una** barra segmentata usata/libera);
   tabella processi con **meter CPU a blocchi per riga**, **sparkline
   MEM/60s per processo** (toppa di 1 riga, storia memoria) e valore `RES`,
   selezione `select` + `▶`, barra dei tasti. `Tab`/`1`-`3` cambiano la card
@@ -159,6 +163,44 @@ card lo porta la stessa toppa. Se la toppa di card cambia (focus, layout),
 l'app **rispedisce tutto** (`bg` di indici nel monitor): la nuova coprirebbe
 le sotto-toppe, che confrontate con l'ultimo invio risulterebbero identiche.
 
+### 6.1 Il commit di una toppa: `patch_gen` e il tetto dei byte
+
+Due invarianti del protocollo `SESS_PATCH_BEGIN`/`DATA` sono nati dal difetto
+"il grafico si muove solo dopo un resize" (G1.4):
+
+1. **Il commit si misura sulla generazione, non sui byte totali.** Una toppa
+   rispedita alla stessa posizione con la stessa misura **sostituisce** il
+   segmento: `patch_bytes()` resta identico, ma la toppa e' nuova e va
+   disegnata. `Grid::patch_gen` conta ogni `put_segment` riuscito (comprese
+   le sostituzioni) e la console ridisegna quando cambia — prima confrontava
+   `patch_bytes()` e a byte invariati lo schermo restava fermo fino al primo
+   `CONSOLE_REPAINT`/resize.
+2. **Il tetto `PATCH_MAX_BYTES` non conta due volte una sostituzione.** Il
+   monitor riempie quasi tutto il tetto con le tre toppe del frame; al tick
+   dopo `patch_begin` rifiutava la sostituzione perche' sommava i byte nuovi
+   a `patch_bytes()` senza togliere quelli del segmento che stava per essere
+   rimpiazzato. Il controllo ora sottrae i byte **esistenti su tutte le righe
+   della patch** (`Grid::segment_bytes_at` per ogni riga): una sostituzione
+   non fa crescere il totale, un'aggiunta nuova si' ed e' ancora rifiutata
+   all'ingresso (fail-closed, nessun byte parziale). Il tetto stesso e' salito
+   da **8 a 16 MiB**: le tre toppe a superficie piena a 170×62 celle misurano
+   8,68 MB, e con l'8 MiB la card PROC (7,33 MB da sola) restava **senza
+   bordo** — le celle di testo si vedevano, il frame no.
+3. **Un rifiuto non si nasconde.** Il client aggiorna la cache `sent[i]`
+   **solo** se `patch()` ha avuto successo: con `let _ =` il frame successivo
+   credeva la toppa gia' inviata e non la ritentava mai.
+
+Il costo: un `patch_begin` costa un giro sulle righe della patch (il monitor
+ne ha 9). La prova e' in `run-monitor-tests.sh` ("il grafico si muove da
+solo") piu' i due unit test host: `toppa_sostituzione_multi_riga_non_sfora_il_tetto`
+(littera) e `segment_bytes_at_trova_la_toppa_della_riga` (term::grid), piu'
+il check **"la card PROC ha la cornice e la superficie opaca"** in
+`run-monitor-tests.sh` (nato da questo difetto; con l'8 MiB il bordo PROC era
+0 px, con 16 MiB 1548/1650 px — provato A/B). La suite del monitor si puo'
+girare alla geometria reale (`GPU_GEOM=1700x1364`): le coordinate dei check si
+calcolano dalle celle dichiarate (`[monitor] start CxR`), perche' il layout e'
+**centrato** e i margini dipendono dalla risoluzione.
+
 ## Consequences
 
 ### Positive
@@ -170,7 +212,8 @@ le sotto-toppe, che confrontate con l'ultimo invio risulterebbero identiche.
   componente resta disponibile in pixel dove serve.
 - L'anello e' antialiasato e l'angolo e' intero: niente `libm` in `no_std`.
 - Il costo delle toppe e' misurato e controllato (fondo statico + sotto-toppe,
-  `patches=8 bytes≈445 KB` per tick a 1 Hz).
+  `patches=8 bytes≈445 KB` per tick a 1 Hz; a 170×62 sono 3 toppe da ~8,5 MB
+  perché sono superfici piene — è il tetto che si è dovuto alzare, §6.1).
 - Il font non cambia (Maple Mono 10×22): le misure in celle sono della
   reference, i pixel vengono dal target.
 - Card opache: il wallpaper sta **intorno** alle card, non dentro. Nessun
