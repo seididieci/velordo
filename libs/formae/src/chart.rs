@@ -51,6 +51,8 @@ pub struct Chart<'a> {
     pub border_dashed: Option<Color>,
     /// Griglia verticale sui quarti (`None` = nessuna).
     pub grid_vertical: Option<Color>,
+    /// Numero di divisioni della griglia verticale (default 4 = quarti).
+    pub grid_vertical_count: u32,
     /// Alone sotto la linea (3 px con alpha). Spento di default: la reference
     /// non ce l'ha e a celle si perde.
     pub glow: bool,
@@ -75,6 +77,7 @@ impl<'a> Chart<'a> {
             baseline: None,
             border_dashed: None,
             grid_vertical: None,
+            grid_vertical_count: 4,
             glow: false,
         }
     }
@@ -135,6 +138,12 @@ impl<'a> Chart<'a> {
         self
     }
 
+    /// Numero di divisioni della griglia verticale (default 4 = quarti).
+    pub fn with_grid_vertical_count(mut self, n: u32) -> Self {
+        self.grid_vertical_count = n.max(2);
+        self
+    }
+
     pub fn with_glow(mut self, on: bool) -> Self {
         self.glow = on;
         self
@@ -173,10 +182,10 @@ impl<'a> Chart<'a> {
             dashed_v(t, r.right().saturating_sub(1), r.y, r.h, c);
         }
 
-        // Griglia verticale sui quarti.
+        // Griglia verticale sui quarti (o su N divisioni).
         if let Some(c) = self.grid_vertical {
-            for k in 1..4u32 {
-                dashed_v(t, r.x + r.w * k / 4, r.y, r.h, c);
+            for k in 1..self.grid_vertical_count {
+                dashed_v(t, r.x + r.w * k / self.grid_vertical_count, r.y, r.h, c);
             }
         }
 

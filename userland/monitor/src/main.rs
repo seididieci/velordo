@@ -538,15 +538,16 @@ fn draw_cpu_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<
 
             // Grafico a tutta altezza (sotto il sottotitolo, sopra il bordo),
             // con griglia orizzontale e verticale e bordo tratteggiato; l'area
-            // usa lo stesso colore della linea (accento), solo piu' scura.
+            // e' violetta (accento secondario), la linea blu (accento).
             let top = inner.y + m.cell_h;
             let bottom = inner.y + inner.h.saturating_sub(2);
             if inner.h >= 4 * m.cell_h && bottom > top + 4 {
                 Chart::new(&samples[..n], TH.accent)
-                    .with_area(TH.accent, with_alpha(TH.accent, 0x10))
+                    .with_area(TH.accent2, with_alpha(TH.accent2, 0x10))
                     .with_max(1000)
                     .with_grid(TH.grid)
                     .with_grid_vertical(TH.grid)
+                    .with_grid_vertical_count(8)
                     .with_border_dashed(TH.border_for(focused))
                     .draw(
                         t,
