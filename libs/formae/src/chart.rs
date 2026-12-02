@@ -47,6 +47,10 @@ pub struct Chart<'a> {
     pub grid: Option<Color>,
     /// Linea di base tratteggiata a meta' altezza (`None` = nessuna).
     pub baseline: Option<Color>,
+    /// Bordo tratteggiato attorno al rettangolo (`None` = nessuno).
+    pub border_dashed: Option<Color>,
+    /// Griglia verticale sui quarti (`None` = nessuna).
+    pub grid_vertical: Option<Color>,
     /// Alone sotto la linea (3 px con alpha). Spento di default: la reference
     /// non ce l'ha e a celle si perde.
     pub glow: bool,
@@ -69,6 +73,8 @@ impl<'a> Chart<'a> {
             thickness: 2,
             grid: None,
             baseline: None,
+            border_dashed: None,
+            grid_vertical: None,
             glow: false,
         }
     }
@@ -117,6 +123,18 @@ impl<'a> Chart<'a> {
         self
     }
 
+    /// Bordo tratteggiato attorno al rettangolo.
+    pub fn with_border_dashed(mut self, color: Color) -> Self {
+        self.border_dashed = Some(color);
+        self
+    }
+
+    /// Griglia verticale sui quarti.
+    pub fn with_grid_vertical(mut self, color: Color) -> Self {
+        self.grid_vertical = Some(color);
+        self
+    }
+
     pub fn with_glow(mut self, on: bool) -> Self {
         self.glow = on;
         self
@@ -145,6 +163,21 @@ impl<'a> Chart<'a> {
         }
         if let Some(c) = self.baseline {
             dashed(t, r.x, r.y + r.h / 2, r.w, c);
+        }
+
+        // Bordo tratteggiato attorno al rettangolo.
+        if let Some(c) = self.border_dashed {
+            dashed(t, r.x, r.y, r.w, c);
+            dashed(t, r.x, r.bottom().saturating_sub(1), r.w, c);
+            dashed_v(t, r.x, r.y, r.h, c);
+            dashed_v(t, r.right().saturating_sub(1), r.y, r.h, c);
+        }
+
+        // Griglia verticale sui quarti.
+        if let Some(c) = self.grid_vertical {
+            for k in 1..4u32 {
+                dashed_v(t, r.x + r.w * k / 4, r.y, r.h, c);
+            }
         }
 
         let h = r.h - 1;
@@ -251,6 +284,16 @@ fn dashed<T: Target + ?Sized>(t: &mut T, x: u32, y: u32, w: u32, c: Color) {
     while i < w {
         let seg = (w - i).min(2);
         t.fill(PxRect::new(x + i, y, seg, 1), c);
+        i += 6;
+    }
+}
+
+/// Linea verticale **tratteggiata** (2 px pieni, 4 vuoti).
+fn dashed_v<T: Target + ?Sized>(t: &mut T, x: u32, y: u32, h: u32, c: Color) {
+    let mut i = 0;
+    while i < h {
+        let seg = (h - i).min(2);
+        t.fill(PxRect::new(x, y + i, 1, seg), c);
         i += 6;
     }
 }

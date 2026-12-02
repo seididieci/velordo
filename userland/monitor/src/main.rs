@@ -41,6 +41,7 @@ use civis;
 use civis::input::{self, Wait};
 use civis::sess::Screen;
 use civis::sys;
+use pictura::with_alpha;
 
 use formae::prelude::*;
 
@@ -535,24 +536,23 @@ fn draw_cpu_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<
                 TH.pen(TH.dim),
             );
 
-            // Grafico (sotto il sottotitolo, 2px sopra il bordo inferiore).
+            // Grafico a tutta altezza (sotto il sottotitolo, sopra il bordo),
+            // con griglia orizzontale e verticale e bordo tratteggiato; l'area
+            // usa lo stesso colore della linea (accento), solo piu' scura.
             let top = inner.y + m.cell_h;
             let bottom = inner.y + inner.h.saturating_sub(2);
             if inner.h >= 4 * m.cell_h && bottom > top + 4 {
-                Chart::card(&samples[..n], &TH)
+                Chart::new(&samples[..n], TH.accent)
+                    .with_area(TH.accent, with_alpha(TH.accent, 0x10))
                     .with_max(1000)
+                    .with_grid(TH.grid)
+                    .with_grid_vertical(TH.grid)
+                    .with_border_dashed(TH.border_for(focused))
                     .draw(
                         t,
                         PxRect::new(inner.x + 2, top, inner.w.saturating_sub(4), bottom - top),
                     );
             }
-
-            // Meter del carico sulla penultima riga interna (sopra il bordo).
-            let my = inner.y + inner.h.saturating_sub(m.cell_h) + (m.cell_h.saturating_sub(8)) / 2;
-            let segs = [Segment::new(last as u64, TH.level(last))];
-            Meter::new(&segs, TH.track)
-                .with_max(1000)
-                .draw(t, PxRect::new(inner.x + 4, my, inner.w.saturating_sub(8), 8));
         },
     );
 }
