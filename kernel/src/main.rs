@@ -7,6 +7,7 @@ extern crate alloc;
 
 mod addr;
 mod arc;
+mod boot_img;
 mod boot_info;
 mod boot_tables;
 mod cpu;
@@ -111,6 +112,10 @@ pub extern "C" fn rust_main(boot_info_phys: u64) -> ! {
         "hvm_start_info magic errato: EBX non punta alla struttura PVH"
     );
     boot_info::dump(info);
+    // Stadio 2 (boot TCB come modulo PVH): verifica il contenitore prima che
+    // qualunque codice dipenda da lui. Additivo — senza `-initrd` il boot
+    // resta identico (TCB embedded).
+    boot_img::dump(boot_info::modules(info));
     // Fase 2 (root su volume): la cmdline resta disponibile a userland via
     // SYS_BOOT_CMDLINE (copia al boot, niente borrow sulla zona loader).
     boot_info::save_cmdline(boot_info::cmdline(info).unwrap_or(""));

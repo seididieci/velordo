@@ -81,6 +81,44 @@ impl core::fmt::Display for HvmMemmapEntry {
     }
 }
 
+/// Un'entry della lista dei moduli (`hvm_modlist_entry`, formato Xen).
+///
+/// Il loader la riempie quando riceve un modulo: con QEMU, `-initrd`.
+#[repr(C)]
+pub struct HvmModlistEntry {
+    pub paddr: u64,
+    pub size: u64,
+    pub cmdline_paddr: u64,
+    pub _reserved: u64,
+}
+
+/// Moduli passati dal loader: slice vuota se non ce ne sono.
+///
+/// Safety: `modlist_paddr` viene dal loader PVH e la direct map copre la RAM
+/// in cui il loader scrive la lista e i blob (sotto i 64 GiB).
+pub fn modules(info: &HvmStartInfo) -> &'static [HvmModlistEntry] {
+    if info.nr_modules == 0 || info.modlist_paddr == 0 {
+        return &[];
+    }
+    assert!(info.nr_modules < 64, "lista dei moduli irrealistica");
+    unsafe {
+        slice::from_raw_parts(
+            crate::addr::phys_to_virt(info.modlist_paddr) as usize as *const HvmModlistEntry,
+            info.nr_modules as usize,
+        )
+    }
+}
+
+/// Il blob di un modulo come slice di byte.
+pub fn module_bytes(e: &HvmModlistEntry) -> &'static [u8] {
+    unsafe {
+        slice::from_raw_parts(
+            crate::addr::phys_to_virt(e.paddr) as usize as *const u8,
+            e.size as usize,
+        )
+    }
+}
+
 /// Interpreta un indirizzo fisico come riferimento alla start-info.
 ///
 /// Safety: l'indirizzo deve essere quello passato dal loader PVH in EBX e la
@@ -119,6 +157,20 @@ pub fn dump(info: &HvmStartInfo) {
         cmd.unwrap_or("<assente>")
     );
     crate::serial_println!("[boot] rsdp_paddr: {:#x}", info.rsdp_paddr);
+
+    let mods = modules(info);
+    crate::serial_println!("[boot] moduli: {}", mods.len());
+    for (i, m) in mods.iter().enumerate() {
+        let bytes = module_bytes(m);
+        let n = bytes.len().min(16);
+        crate::serial_println!(
+            "[boot] modulo {} @ {:#x}: {} B, primi byte {:02x?}",
+            i,
+            m.paddr,
+            m.size,
+            &bytes[..n]
+        );
+    }
 
     let map = memmap(info);
     crate::serial_println!("[mmap] {} zone:", map.len());
