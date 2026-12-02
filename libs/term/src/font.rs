@@ -468,4 +468,15 @@ mod tests {
         // U+E0B0: xoff = -1, ink 11 px -> bordo destro 10 px -> una cella.
         assert_eq!(f.glyph_width_cells(0xE0B0), 1);
     }
+
+    /// G1.6: le frecce del sort (`nf-fa-sort_up/down`, U+F0DE/F0DD) stanno in
+    /// **una** cella. L'intestazione della tabella del monitor le scrive
+    /// accanto all'etichetta della colonna ordinata: un glifo da due celle
+    /// sfalserebbe le colonne in silenzio.
+    #[test]
+    fn frecce_di_sort_una_cella() {
+        let Some(mut f) = maple() else { return };
+        assert_eq!(f.glyph_width_cells(0xF0DE), 1, "nf-fa-sort_up");
+        assert_eq!(f.glyph_width_cells(0xF0DD), 1, "nf-fa-sort_down");
+    }
 }

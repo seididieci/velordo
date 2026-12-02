@@ -121,6 +121,22 @@ impl Sort {
             Sort::Name => "name",
         }
     }
+    /// La direzione della chiave: CPU e tempo scendono (valori alti in cima),
+    /// PID e nome salgono. E' la semantica di `sample()`, qui in un posto solo
+    /// per la freccia e per il marker.
+    fn descending(self) -> bool {
+        matches!(self, Sort::Cpu | Sort::Time)
+    }
+    /// La freccia Nerd Font `nf-fa-sort_up/down` (U+F0DE/F0DD): una cella
+    /// sola (guardia `frecce_di_sort_una_cella` in `term::font`), o
+    /// l'intestazione della tabella andrebbe fuori colonna.
+    fn arrow(self) -> char {
+        if self.descending() {
+            '\u{F0DD}'
+        } else {
+            '\u{F0DE}'
+        }
+    }
 }
 
 /// Quale card ha il **focus** (contratto: tutto raggiungibile con `Tab`).
@@ -755,21 +771,32 @@ fn draw_proc_card(model: &mut Model, frame: &mut Frame, rect: CellRect, bg: &mut
             let name_w = data_w.saturating_sub(fixed).max(4);
             let cardp = TH.pen_on(TH.text, TH.card);
             let dim = TH.pen_on(TH.dim, TH.card);
-            let hdr: [(&str, usize); 6] = [
-                ("PID", 5),
-                ("NAME", name_w),
-                ("CPU%", 6),
-                ("", meter_w), // il meter e' la barra della CPU: nessuna etichetta
-                ("MEM/60s", spark_w),
-                ("RES", RES_W),
+            let hdr: [(&str, usize, Option<Sort>); 6] = [
+                ("PID", 5, Some(Sort::Pid)),
+                ("NAME", name_w, Some(Sort::Name)),
+                ("CPU%", 6, Some(Sort::Cpu)),
+                ("", meter_w, None), // il meter e' la barra della CPU: nessuna etichetta
+                ("MEM/60s", spark_w, None),
+                ("RES", RES_W, None),
             ];
             let mut c = cc0 + 2;
-            for (name, wd) in hdr {
+            for (name, wd, key) in hdr {
                 if wd == 0 {
                     continue; // colonna assente (larghezza stretta): niente posto
                 }
                 if !name.is_empty() {
                     put_field_cells(t.cells_mut(), c, cr0, name, wd, dim);
+                    // Freccia della direzione **accanto all'etichetta** della
+                    // colonna in sort (una cella: guardia in `term::font`).
+                    // `Sort::Time` non ha colonna (ordina per tick, non
+                    // mostrati): li' la direzione la dice solo il marker.
+                    if key == Some(model.sort) {
+                        let ax = c + name.len();
+                        if ax < c + wd {
+                            t.cells_mut()
+                                .set_styled(ax, cr0, key.unwrap().arrow(), TH.pen(TH.accent));
+                        }
+                    }
                 }
                 c += wd + 1;
             }
@@ -1038,7 +1065,7 @@ fn main_loop() -> ! {
             let res_kib: u64 = model.procs.iter().map(|p| p.res_pages as u64 * 4).sum();
             let _ = civis::print_string(
                 format!(
-                    "[monitor] tick cpu={} sumproc={} maxproc={} mem={} procs={} sel={} sort={} patches={} bytes={} focus={} res={} priv={} shr={}\n",
+                    "[monitor] tick cpu={} sumproc={} maxproc={} mem={} procs={} sel={} sort={} dir={} patches={} bytes={} focus={} res={} priv={} shr={}\n",
                     model.cpu_hist.last().unwrap_or(0),
                     sumproc,
                     maxproc,
@@ -1046,6 +1073,7 @@ fn main_loop() -> ! {
                     model.procs.len(),
                     model.sel,
                     model.sort.label(),
+                    if model.sort.descending() { "desc" } else { "asc" },
                     patches,
                     sent_bytes,
                     model.focus.label(),

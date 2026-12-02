@@ -163,6 +163,15 @@ sleep 2
 SORT_AFTER="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*sort=//; s/ .*//' || true)"
 echo "[mon] sort: $SORT_BEFORE -> $SORT_AFTER"
 
+# 4b. Direzione (la freccia nell'intestazione): cpu e time scendono, pid e
+#     nome salgono. Dopo un altro `s` (time -> pid) `dir=` deve passare ad asc.
+DIR_BEFORE="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*dir=//; s/ .*//' || true)"
+send_mon 'sendkey s'
+sleep 2
+DIR_AFTER="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*dir=//; s/ .*//' || true)"
+SORT_PID="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*sort=//; s/ .*//' || true)"
+echo "[mon] direzione: $DIR_BEFORE -> $DIR_AFTER (sort=$SORT_PID)"
+
 # 5. Selezione: `j` la muove (il marker sel= cambia).
 SEL_BEFORE="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*sel=//; s/ .*//' || true)"
 send_many 2 'j'
@@ -502,6 +511,8 @@ if [ "${P1:-0}" = "${P0:-0}" ] 2>/dev/null; then ok=1; else ok=0; fi
 check "la pausa ferma i tick ($P0 = $P1)" "$ok"
 if [ -n "${SORT_AFTER:-}" ] && [ "$SORT_BEFORE" != "$SORT_AFTER" ]; then ok=1; else ok=0; fi
 check "il sort cambia ($SORT_BEFORE -> $SORT_AFTER)" "$ok"
+if [ "${DIR_BEFORE:-}" = "desc" ] && [ "${DIR_AFTER:-}" = "asc" ] && [ "${SORT_PID:-}" = "pid" ]; then ok=1; else ok=0; fi
+check "la direzione segue la chiave (cpu/time desc -> pid/name asc: ${DIR_BEFORE:-?} -> ${DIR_AFTER:-?}, sort=${SORT_PID:-?})" "$ok"
 if [ -n "${SEL_AFTER:-}" ] && [ "$SEL_BEFORE" != "$SEL_AFTER" ]; then ok=1; else ok=0; fi
 check "la selezione si muove ($SEL_BEFORE -> $SEL_AFTER)" "$ok"
 if [ "${CARD_DRAWN:-0}" -gt 1000 ] 2>/dev/null; then ok=1; else ok=0; fi

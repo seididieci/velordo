@@ -6032,11 +6032,28 @@ si misura su un figlio nuovo (`hogheap`).
 marker e le categorie dell'anello/legenda), `run-tui-tests.sh` PASS,
 gate PASS.
 
-**Verifica**: unit host **294** (+`toppa_sostituzione_multi_riga_non_sfora_il_tetto`
-in littera, +`segment_bytes_at_troppa_della_riga` in term::grid; il primo
-fallisce se si torna a sottrarre una sola riga: provato A/B),
-`run-monitor-tests.sh` 21/21 (grafico mosso 1271-1488 px, `committed=true` e
-`gen` che sale a ogni tick nel log), `run-tui-tests.sh` PASS, gate PASS
-(6 righe + shell 33/33, zero FAIL/PANIC/FAULT). Prova dell'utente: grafico
-che si aggiorna a ogni tick in sessione 0, senza resize.
+## G1.6 — La colonna in sort mostra la direzione (freccia Nerd Font)
+
+**Da dove nasce.** La tabella si ordina con `s` (cpu → time → pid → name) ma
+non diceva **in che verso**: cpu e tempo scendono (valori alti in cima), pid e
+nome salgono. Richiesta: una freccia accanto alla colonna in sort.
+
+**La decisione.** Freccia `nf-fa-sort_up/down` (U+F0DE/F0DD) in `TH.accent`
+accanto all'etichetta della colonna ordinata (`CPU%▼`, `PID▲`, `NAME▲`). Il
+verso e' della chiave (`Sort::descending`), non un toggle. `Sort::Time` non ha
+una colonna (ordina per tick consumati, non mostrati): li' la direzione la
+dice solo il marker `dir=desc|asc` (e il test la verifica). Larghezze: `CPU%` +
+freccia = 5 su 6 celle, `RES` = 4 su 5, `PID` = 4 su 5, `NAME` elastica.
+
+**La trappola evitata (misurata prima di scrivere il codice).** La cella del
+terminale viene dal **bbox dell'inchiostro**, non dall'advance TTF (e' cosi'
+che U+F520 risulta largo **due** celle). Le quattro candidate (U+25B2/25BC,
+U+F0DD/F0DE) hanno tutte bordo destro <= 10 px a 16 px → **una** cella, e la
+guardia `frecce_di_sort_una_cella` in `term::font` lo fissa: un cambio font non
+puo' sfasare le colonne in silenzio.
+
+**Verifica**: unit host **299** (+1 guardia font), `run-monitor-tests.sh`
+**25/25** a 127×36 e `GPU_GEOM=1700x1364` (nuovo check: dopo due `s`,
+`dir` passa da `desc` a `asc` con `sort=pid`), screendump: `CPU%▼` all'avvio e
+`PID▲` dopo due `s`, TUI PASS, gate PASS.
 

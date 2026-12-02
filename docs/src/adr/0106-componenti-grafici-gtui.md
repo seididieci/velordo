@@ -127,6 +127,12 @@ Un arco a segmenti sarebbe una scalinata: a 10 celle di larghezza si vedrebbe.
   MEM/60s per processo** (toppa di 1 riga, storia memoria) e valore `RES`,
   selezione `select` + `▶`, barra dei tasti. `Tab`/`1`-`3` cambiano la card
   in focus (marker `focus=` in coda, campi esistenti invariati).
+  L'intestazione della colonna **in sort** porta la **freccia della
+  direzione** (`nf-fa-sort_up/down`, U+F0DE/F0DD, una cella: guardia
+  `frecce_di_sort_una_cella` in `term::font`), accanto all'etichetta. La
+  direzione e' della chiave: `cpu`/`time` scendono, `pid`/`name` salgono;
+  `time` non ha una colonna (ordina per tick, non mostrati) e la dice solo
+  il marker `dir=`.
 - **demo `gtui`** (`testland/gtui`): i controlli sono quelli di `formae`
   (header `Meter`, log con i rami in `pictura` ma colorato dal tema,
   sparkline + meter + heatstrip + gauge nella vetrina); le toppe hanno il
