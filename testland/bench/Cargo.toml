@@ -3,6 +3,11 @@ name = "userbench"
 version = "0.1.0"
 edition = "2024"
 
+# Stadio 0 (discovery): i flag cargo extra vengono dalla variabile d'ambiente
+# indicata qui (`BENCH_FEATURES`, impostata da build-tests.sh).
+[package.metadata.velordo]
+flags_env = "BENCH_FEATURES"
+
 [workspace]
 
 [features]

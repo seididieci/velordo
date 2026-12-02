@@ -22,10 +22,9 @@ export CARGO_TARGET_DIR="$TARGET_DIR"
 # confronto in `build_one` tiene stabile il mtime degli output invariati.
 
 # posix-server (Fase 40.3): supervisionato da init, registra `Service::Posix`.
-build_one flavours/posix/server flavours/posix/server/src/posix.ld userposix.bin userposix
-# Shell POSIX (personalita'): builtin, parser, job control, redirect.
-build_one flavours/posix/shell  flavours/posix/shell/src/shell.ld   usershell.bin usershell
-# runhello (Fase 37.2): programma lanciabile dalla shell, non un servizio.
-build_one flavours/posix/cli/runhello flavours/posix/cli/runhello/src/runhello.ld userrunhello.bin userrunhello
-# floorposix (S3.4b): prova che la personalità POSIX non eleva (libr::exec).
-build_one flavours/posix/cli/floorposix flavours/posix/cli/floorposix/src/floorposix.ld userfloorposix.bin userfloorposix
+# Personalita' POSIX (Fase 58.4, ADR-0041): server, shell e i programmi
+# lanciabili. Si **scoprono** dai crate (Stadio 0): un crate con un solo
+# `src/*.ld` e' un binario, output `<package>.bin` in `flavours/posix/build`.
+# `flavours/posix/tests` e' escluso: e' la suite della personalita' e la
+# costruisce `build-tests.sh` (nella sua dir, via `out_dir` dichiarata).
+VELORDO_EXCLUDE="flavours/posix/tests" build_all flavours/posix

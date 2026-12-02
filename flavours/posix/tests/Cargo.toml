@@ -5,6 +5,13 @@ edition = "2024"
 
 # Suite test della personalita' POSIX (Fase 58.5, ADR-0041): casa
 # `flavours/posix/tests`. Separata da testland/usertests (meccanismo).
+#
+# Stadio 0 (discovery): unico crate la cui dir di output NON e' quella dello
+# script chiamante (build-tests.sh scrive in testland/build). Era un
+# `BUILD=... build_one ...` inline; ora e' un fatto dichiarato qui.
+[package.metadata.velordo]
+out_dir = "flavours/posix/tests/build"
+
 [workspace]
 
 [dependencies]

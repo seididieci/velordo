@@ -3,6 +3,12 @@ name = "netd"
 version = "0.1.0"
 edition = "2024"
 
+# Stadio 0 (discovery): l'output si chiama `net.bin` — e' il nome seedato in
+# `bin/net.bin` e quindi parte del contratto dell'immagine. Il package resta
+# `netd` (nome dell'ELF).
+[package.metadata.velordo]
+bin = "net.bin"
+
 # Crate fuori dal workspace del kernel: build freestanding separata.
 [workspace]
 

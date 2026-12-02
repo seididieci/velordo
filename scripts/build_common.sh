@@ -105,3 +105,44 @@ build_one() {
     local SIZE=$(stat -c %s "$OUT")
     echo "[build] $OUT ($SIZE bytes)"
 }
+
+# ── Discovery dei binari freestanding (Stadio 0) ─────────────────────────────
+# Un crate e' un binario freestanding se ha **un solo** `src/*.ld`; il nome
+# dell'ELF e' il `[package] name`, l'output `<elf>.bin`. Le eccezioni (nome
+# dell'output, dir di output, variabile d'ambiente con flag cargo extra)
+# stanno in `[package.metadata.velordo]` del crate stesso — vedi
+# `scripts/velordo-manifest.py`.
+#
+# Perche' esiste: le liste `build_one` erano file condivisi che ogni nuovo
+# servizio doveva modificare (conflitto garantito fra agenti in parallelo).
+#
+# Uso:  VELORDO_EXCLUDE="userland/cardo userland/rector" build_all userland
+#   $1..$n        radici da scandire
+#   VELORDO_EXCLUDE  crate da saltare (path separati da spazio)
+#   BUILD            dir di output di default (gia' impostata dal chiamante)
+build_all() {
+    local roots=() excl=() r e rows crate ld out elf out_dir fenv flags
+    for r in "$@"; do
+        roots+=(--root "$r")
+    done
+    for e in ${VELORDO_EXCLUDE:-}; do
+        excl+=(--exclude "$e")
+    done
+    if ! rows="$(python3 scripts/velordo-manifest.py "${roots[@]}" ${excl[@]+"${excl[@]}"})"; then
+        echo "[build] ERROR: discovery dei binari fallita" >&2
+        exit 1
+    fi
+    while IFS=$'\x1f' read -r crate ld out elf out_dir fenv; do
+        [ -n "$crate" ] || continue
+        flags=""
+        if [ -n "$fenv" ]; then
+            flags="${!fenv:-}"
+        fi
+        # shellcheck disable=SC2086  # i flag cargo extra vanno spezzati
+        if [ -n "$out_dir" ]; then
+            BUILD="$out_dir" build_one "$crate" "$ld" "$out" "$elf" $flags
+        else
+            build_one "$crate" "$ld" "$out" "$elf" $flags
+        fi
+    done <<< "$rows"
+}

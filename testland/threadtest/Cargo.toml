@@ -3,6 +3,11 @@ name = "userthreadtest"
 version = "0.1.0"
 edition = "2024"
 
+# Stadio 0 (discovery): l'output si chiama `threadtest.bin` (seedato in
+# `test/thread.bin`); il package e' `userthreadtest`.
+[package.metadata.velordo]
+bin = "threadtest.bin"
+
 # Crate fuori dal workspace del kernel: build freestanding separata.
 [workspace]
 
