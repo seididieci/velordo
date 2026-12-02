@@ -1529,6 +1529,53 @@ Voci con scope e vittoria dichiarati (non date).
       Config `sys:net` con policy di subtree in cardo (`sys:identis` rinomina
       `identis:config`, chiude il debito ADR-0058).
 
+- [x] **Stadio 0 — igiene per il lavoro parallelo (multi-agente)** (completata
+      la parte meccanica): il collo di bottiglia non era il numero di repo ma i
+      **file condivisi**. Misurato su 80 commit: `docs/src/14-cronologia-fasi.md`
+      65, `AGENTS.md` 63, `ROADMAP.md` 51 — due agenti su fasi diverse
+      confliggevano in **quasi ogni** branch, e `AGENTS.md` (1358 righe, di cui
+      786 di stato) entrava intero in ogni contesto. Fatto: (a) **discovery dei
+      binari** — `scripts/velordo-manifest.py` deduce i 64 binari freestanding
+      dalla convenzione «`Cargo.toml` + un solo `src/*.ld`», nome = package,
+      output = `<package>.bin`; le 5 eccezioni (`net.bin`, `shell.bin`,
+      `threadtest.bin`, `out_dir` della suite POSIX, `flags_env` del bench) sono
+      dati **locali al crate** in `[package.metadata.velordo]`, quindi
+      aggiungere un servizio **non tocca nessuno script** (prima: 3 file);
+      `build_userland`/`build-tests`/`build-posix` perdono 63 righe di elenco e
+      diventano 3 righe di `build_all`. (b) **stato per area** in
+      `docs/src/stato/{ui,net,meccanismo,sistemi}.md` (778 righe spostate,
+      `AGENTS.md` 1358 → 593) con la mappa dei futuri repo. Vittoria verificata:
+      i **64 `.bin` sono byte-identici** prima/dopo (sha256) e il gate resta
+      verde. Trappola trovata dalla verifica: con `IFS=tab` `read` **collassa i
+      campi vuoti** e `BENCH_FEATURES` finiva in `out_dir` → separatore `\x1f`.
+      Resta: backlog su Gitea (issue/project) e split della cronologia
+      (append-only, conflitto banale a fine file) — non bloccanti.
+
+- [ ] **Stadio 1 — tre repo: `velordo-base`, `velord`, `velordo` (dist)**
+      (pianificata): `syscall-numbers` + `blake2s` + `sig` in `velordo-base`
+      (il pavimento che serve a **entrambi i lati dell'anello**: il kernel non
+      può dipendere dal meccanismo né viceversa; l'ABI si versiona con tag,
+      additiva per costruzione perché «i numeri non si riusano»), il kernel da
+      solo, e un repo di distribuzione che pinna tutto (submodule + `[patch]`
+      per lo sviluppo atomico) e tiene gate, `scripts/`, `testland/`, `docs/`.
+      Vittoria: `velord` si compila **senza** nessun crate utente (artefatto via
+      `VELORDO_BINS`), il gate gira identico dal dist.
+
+- [ ] **Stadio 2 — il boot TCB è un modulo PVH, non `include_bytes!`**
+      (pianificata, premessa **già verificata**): il kernel embedda rector,
+      cardo, block e vestigia da `../userland/build/*.bin`, quindi non si
+      compila da solo e **ogni modifica a cardo rilinka il kernel**. Il
+      protocollo c'è già: `hvm_start_info.nr_modules`/`modlist_paddr` erano
+      dichiarati e **mai letti** (`kernel/src/boot_info.rs`). Provato in QEMU
+      11.1.3: `-kernel velord -initrd build-meta/boot.img` riempie la
+      `modlist` — 1 modulo a `0xff57000`, 524 592 B, contenitore `VELBOOT\0`
+      con i 4 ELF integri, boot identico fino a `[gate] boot: login-ready`,
+      zero FAIL/PANIC/FAULT. Formato: `[magic][version][count][name/off/len]`
+      (`kernel/src/boot_img.rs`, `scripts/build-boot-img.py`). Vittoria:
+      `velord` non conosce nessun crate utente (né in compilazione né a
+      runtime), `velordo-system` produce `boot.img` e si versiona da solo.
+      Il kernel conosce i **nomi**, non i crate.
+
 ## Desiderata (idee dichiarate, da raffinare)
 
 Direzione scelta, non ancora pianificata riga per riga. Le voci qui sotto

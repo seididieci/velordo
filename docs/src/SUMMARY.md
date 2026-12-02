@@ -24,6 +24,16 @@
 - [Performance](./13-performance.md) — Fasi 23/24/25 (baseline + throughput + cache)
 - [Cronologia di sviluppo](./14-cronologia-fasi.md) — log dettagliato per fase
 
+# Stato per area
+
+> Stato corrente estratto da `AGENTS.md` (Stadio 0). La colonna "repo" indica
+> dove vivrà quando i pezzi si separeranno.
+
+- [UI, terminale, DE](./stato/ui.md) — video, sessioni, tile, monitor (repo `velordo-ui`)
+- [Rete](./stato/net.md) — IPv6/TCP/TLS/DNS/broker (repo `velordo-net`)
+- [Meccanismo](./stato/meccanismo.md) — IPC, input a eventi, `recv` con deadline (repo `civis`)
+- [Identità e privilegi](./stato/sistemi.md) — auth, diritti, personalità POSIX (repo `velordo-system`)
+
 ---
 
 # Decisioni Architetturali

@@ -6057,3 +6057,54 @@ puo' sfasare le colonne in silenzio.
 `dir` passa da `desc` a `asc` con `sort=pid`), screendump: `CPU%▼` all'avvio e
 `PID▲` dopo due `s`, TUI PASS, gate PASS.
 
+
+## Stadio 0 — Igiene per il lavoro parallelo, e il boot TCB come modulo PVH
+
+**Da dove nasce.** L'obiettivo dichiarato non è "separare i repo": è **lavorare
+su più parti insieme** (più agenti, o a mano). Censimento prima di decidere: 97
+package Cargo, 90 con un `[workspace]` proprio (il tree è già "molti crate
+indipendenti", non un monorepo), `civis` con 69 consumatori. Sui **80 commit**
+precedenti: `docs/src/14-cronologia-fasi.md` toccato **65** volte, `AGENTS.md`
+**63**, `ROADMAP.md` **51**. Due agenti su fasi diverse confliggevano quindi in
+quasi ogni branch, e `AGENTS.md` (1358 righe, di cui **786 di stato**) entrava
+intero in ogni contesto. Il collo di bottiglia non era il numero di repo: erano
+i file condivisi.
+
+**La decisione (Stadio 0).** (a) **Discovery dei binari**: un crate è un
+binario freestanding se ha un solo `src/*.ld`; l'ELF si chiama come il package,
+l'output `<package>.bin`. Le eccezioni sono **dati locali al crate**
+(`[package.metadata.velordo]`: `bin`, `out_dir`, `flags_env`) — 58 crate su 64
+non hanno bisogno di nulla. `build-userland.sh`, `build-tests.sh` e
+`build-posix.sh` perdono **63 righe** di elenco e diventano una chiamata a
+`build_all`. Aggiungere un servizio ora non tocca **nessuno** script condiviso.
+(b) **Stato per area** in `docs/src/stato/{ui,net,meccanismo,sistemi}.md` (778
+righe spostate, `AGENTS.md` 1358 → 593), con la mappa dei futuri repo: è la
+stessa informazione, ma in quattro file che due agenti possono toccare senza
+incontrarsi.
+
+**La premessa dello Stadio 2, verificata (non assunta).** Il kernel embedda
+rector/cardo/block/vestigia da `../userland/build/*.bin`: non si compila da solo
+e ogni modifica a cardo **rilinka il kernel**. Il protocollo però c'era già:
+`hvm_start_info.nr_modules`/`modlist_paddr` erano **dichiarati e mai letti**
+(`kernel/src/boot_info.rs`). Prova in QEMU 11.1.3: con
+`-kernel velord -initrd boot.img` la `modlist` si riempie — 1 modulo a
+`0xff57000`, **524 592 B**, contenitore `VELBOOT\0` con i quattro ELF integri
+(`7f 45 4c 46`), boot identico fino a `[gate] boot: login-ready`, zero
+FAIL/PANIC/FAULT. Formato: `[magic][version][count][name/off/len]`
+(`kernel/src/boot_img.rs` + `scripts/build-boot-img.py`), additivo: senza
+`-initrd` il kernel stampa `[boot-img] nessun modulo` e segue il path embedded.
+
+**La trappola (trovata dalla verifica, non dal test).** Il confronto
+byte-per-byte prima/dopo ha fatto emergere un binario mancante
+(`userbench.bin`): il TSV del manifest usa le ultime due colonne **vuote** per
+quasi tutti i crate, e con `IFS=tab` `read` **collassa i campi vuoti** (tab è
+whitespace) → `BENCH_FEATURES` finiva in `out_dir` e l'output andava in una dir
+chiamata `BENCH_FEATURES/`. Separatore cambiato in `\x1f` (US). Seconda nota:
+`testland/build/r57.bin` "sparisce" dopo `build-tests.sh` perché il `rm -f`
+pre-esistente lo toglie e non è un binario di build — lo rigenera `arca-tool.sh`
+come fixture (`ns:test/r57.bin`). Non era una regressione.
+
+**Verifica**: 64 `.bin` **byte-identici** (sha256) prima/dopo il refactor;
+`[gate] PASS` (testfs 5/5, testsarca 64/64, posixtests 4/4, identistest 12/12,
+usertests 73/73, threadtest 12/12, shell-native 33/33), zero FAIL/PANIC/FAULT;
+`mdbook build` con i quattro capitoli nuovi.

@@ -397,6 +397,35 @@ esteso cosi' (dettagli in `AGENTS.md` e ADR):
 - **Fase 22 — Detach dalla cascata** (emendamento ADR-0010 §6): flag
   `SPAWN_FLAG_DETACH` allo spawn, ri-parent a init alla morte del parent.
 
+## Aggiungere un servizio userspace
+
+Ricetta operativa (Stadio 0: la build **scopre** i binari, non c'è nessuna
+lista da modificare):
+
+1. **Il crate**: `userland/<nome>/` con `src/main.rs` (il ruolo nel `//!` del
+   file — è la documentazione del servizio), `src/<nome>.ld` (linker script a
+   `USER_CODE`) e un `Cargo.toml` con `[workspace]` vuoto (crate fuori dal
+   workspace del kernel) e `[profile.release] panic = "abort"`.
+2. **Niente da registrare nella build**: `scripts/velordo-manifest.py` deduce
+   il binario da «`Cargo.toml` + un solo `src/*.ld`», l'ELF si chiama come il
+   `[package] name` e l'output è `<package>.bin`. Se l'output o la dir devono
+   essere diversi, si dichiara **nel crate**:
+   `[package.metadata.velordo] bin = "net.bin"` / `out_dir = "..."` /
+   `flags_env = "RECTOR_FEATURES"`.
+3. **Immagine e policy** (`scripts/arca-tool.sh`): una riga `seed_bin` con il
+   path nel namespace e il **bucket** (`sys`/`vela`/`usr`/`tst`). Il bucket non
+   è un dettaglio: decide la firma richiesta e la fiducia dell'immagine
+   (ADR-0077/0078), quindi resta una decisione esplicita dell'assemblaggio
+   dell'immagine, non una proprietà che il crate si dichiara.
+4. **Supervisione** (`userland/rector/src/main.rs`): una voce nella tabella dei
+   servizi (binario, oggetto, classe, priorità) — solo se è un *servizio*; un
+   programma in `usr/bin` non si mette in tabella.
+5. **Manifest degli hash**: automatico (`gen-service-hashes.sh` scandisce le
+   dir di output), nessun elenco da aggiornare. I binari che **includono** il
+   manifest a compile time (rector, cardo) restano esclusi per nome.
+6. **Prova**: se il servizio ha una sua suite, `scripts/run-<dominio>-tests.sh`;
+   altrimenti entra nel gate con un test in `testland/usertests`.
+
 ## Riferimenti
 
 - [Writing an OS in Rust - Testing](https://os.phil-opp.com/testing/)
