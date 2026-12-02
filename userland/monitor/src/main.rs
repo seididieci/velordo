@@ -51,6 +51,9 @@ const TICKS_HZ: u64 = 100;
 const SAMPLE_TICKS: u64 = 100; // 1 Hz
 const HISTORY: usize = 60; // 60 secondi di storia
 
+/// Larghezza della colonna RES in celle: `312K`, `1.2M`, `128M` (formae::fmt).
+const RES_W: usize = 5;
+
 const PS_MAX: u32 = civis::syscall_numbers::PS_SCAN_MAX;
 /// Slot della tabella `ps` (indice = pid).
 const PS_SLOTS: usize = PS_MAX as usize;
@@ -82,6 +85,14 @@ fn mem_str(frames: u64) -> String {
     } else {
         format!("{} {}", whole, unit)
     }
+}
+
+/// `312K` / `23M` / `1.2G` da frame di 4 KiB: la legenda e la colonna RES.
+/// Sotto il MiB si scende ai KiB (un servizio da 300 KiB non deve leggere "0").
+fn mem_row_str(frames: u64) -> String {
+    let mut b = [0u8; 8];
+    let n = fmt::mem_row(frames, &mut b);
+    core::str::from_utf8(&b[..n]).unwrap_or("0K").to_string()
 }
 
 /// Ordinamento della tabella processi.
@@ -156,8 +167,9 @@ struct Proc {
     cpu_permille: u32,
     ticks: u64,
     state: char,
-    /// Memoria residente del processo (MiB, 0 se non disponibile dal kernel).
-    res_mib: u32,
+    /// Pagine private del processo (RES, 4 KiB l'una): codice, stack, heap,
+    /// COW. Fuori: page table, stack kernel, ring/DMA, regioni `shm`.
+    res_pages: u32,
 }
 
 /// Il modello del monitor: tutto lo stato che i widget disegnano.
@@ -174,6 +186,18 @@ struct Model {
     /// `sel` e `draw` aggiusta `offset` per tenerla visibile.
     offset: usize,
     paused: bool,
+    /// Massimo RES tra i processi (pagine): fondo scala **comune** delle
+    /// sparkline MEM/60s, cosi' le righe sono confrontabili (con la scala
+    /// automatica per riga una memoria costante disegna una linea in cima,
+    /// che sembra un separatore).
+    res_scale: u64,
+    /// Ultima fotografia di `meminfo` (un walk per tick: la card e il marker
+    /// la leggono senza richiamare il kernel).
+    mem_free: u64,
+    mem_total: u64,
+    mem_used: u64,
+    mem_shared: u64,
+    mem_private: u64,
     /// Tick precedenti **per pid**: il delta di CPU di un processo è
     /// `e.ticks - prev_ticks[pid]`. (Prima si usava il totale globale, quindi
     /// ogni processo risultava sempre 0%.)
@@ -207,6 +231,12 @@ impl Model {
             seen: [false; PS_SLOTS],
             primed: false,
             last_wall: now,
+            mem_free: 0,
+            mem_total: 0,
+            mem_used: 0,
+            mem_shared: 0,
+            mem_private: 0,
+            res_scale: 256,
         }
     }
 
@@ -248,7 +278,7 @@ impl Model {
                     cpu_permille,
                     ticks: e.ticks,
                     state,
-                    res_mib: 0, // RES per processo: non ancora esposto dal kernel
+                    res_pages: e.res_pages,
                 });
                 nprocs += 1;
             }
@@ -262,8 +292,13 @@ impl Model {
         // totale e la somma della lista coincidono per costruzione.
         let cpu_permille = sum_permille.min(1000);
 
-        // RAM globale: used / total.
-        let (_free, total, used) = sys::meminfo();
+        // RAM globale: used / total + la suddivisione (G1.5).
+        let (free, total, used, shared, private) = sys::meminfo_breakdown();
+        self.mem_free = free;
+        self.mem_total = total;
+        self.mem_used = used;
+        self.mem_shared = shared;
+        self.mem_private = private;
         let mem_permille = if total > 0 {
             ((used.saturating_mul(1000) / total).min(1000)) as u32
         } else {
@@ -273,26 +308,31 @@ impl Model {
         self.cpu_hist.push(cpu_permille as u64);
         self.mem_hist.push(mem_permille as u64);
 
+        // Fondo scala comune delle sparkline: il processo piu' grosso, con un
+        // minimo di 1 MiB (sotto, le righe piccole sarebbero tutte a zero).
+        self.res_scale = rows
+            .iter()
+            .map(|p| p.res_pages as u64)
+            .max()
+            .unwrap_or(0)
+            .max(256);
+
         // Aggiorna (o crea) la storia memoria per pid per le sparkline MEM/60s.
-        // I pid che spariscono escono dalla storia.
-        let mut present = [false; PS_SLOTS];
+        // I pid che spariscono escono dalla storia. Il campione e' la RES del
+        // processo in pagine: il numero vero che c'e' nella colonna.
         let mut next_mem_hist: Vec<(u32, History<HISTORY>)> = Vec::new();
-        for pid in 1..PS_MAX {
-            if sys::ps_info(pid).is_some() {
-                present[pid as usize] = true;
-                let mem_val = 0u64; // RES per processo: non ancora esposto dal kernel
-                let mut hist = History::<HISTORY>::new();
-                // Copia la storia esistente per questo pid, se c'era.
-                if let Some((_, old)) = self.proc_mem_hist.iter().find(|(p, _)| *p == pid) {
-                    let mut buf = [0u64; HISTORY];
-                    let n = old.read(&mut buf);
-                    for i in 0..n {
-                        hist.push(buf[i]);
-                    }
+        for p in rows.iter() {
+            let mut hist = History::<HISTORY>::new();
+            // Copia la storia esistente per questo pid, se c'era.
+            if let Some((_, old)) = self.proc_mem_hist.iter().find(|(q, _)| *q == p.pid) {
+                let mut buf = [0u64; HISTORY];
+                let n = old.read(&mut buf);
+                for i in 0..n {
+                    hist.push(buf[i]);
                 }
-                hist.push(mem_val);
-                next_mem_hist.push((pid, hist));
             }
+            hist.push(p.res_pages as u64);
+            next_mem_hist.push((p.pid, hist));
         }
         self.proc_mem_hist = next_mem_hist;
         self.seen[1..].copy_from_slice(&present[1..]);
@@ -565,18 +605,36 @@ fn draw_mem_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<
         return;
     }
     let m = frame.metrics();
-    let (_free, total, used) = sys::meminfo();
+    // G1.5: la memoria si divide in **privata** (pagine owned dei processi,
+    // COW contato una volta), **condivisa** (regioni shm) e **kernel** (il
+    // resto di `usata`: page table, kernel heap/stack, immagine, DMA/ring,
+    // riserve). "libera" chiude il giro: i quattro spicchi sommano al totale.
+    let (free, total, used) = (model.mem_free, model.mem_total, model.mem_used);
+    let (shared, private) = (model.mem_shared, model.mem_private);
+    let kernel = used.saturating_sub(private).saturating_sub(shared);
     let permille = if total > 0 {
         ((used * 1000 / total).min(1000)) as u32
     } else {
         0
     };
-    let used_s = mem_str(used);
-    let free_s = mem_str(total.saturating_sub(used));
     let total_s = mem_str(total);
     let val = pct(permille);
     let focused = model.focus == Panel::Mem;
-    let head = format!("{} / {}", used_s, total_s);
+    let head = format!("{} / {}", mem_str(used), total_s);
+
+    // Gli spicchi nell'ordine del giro: privata, condivisa, kernel, libera.
+    let segs = [
+        (private, TH.accent),
+        (shared, TH.accent2),
+        (kernel, TH.accent3),
+        (free, TH.track),
+    ];
+    let legend = [
+        ("privata", private, TH.accent),
+        ("condivisa", shared, TH.accent2),
+        ("kernel", kernel, TH.accent3),
+        ("libera", free, TH.track),
+    ];
 
     card_patch(
         frame,
@@ -588,7 +646,7 @@ fn draw_mem_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<
         TitleAlign::Left,
         focused,
         |t, inner| {
-            // Gauge ad anello (10×4 celle) a sinistra, dentro il bordo.
+            // Anello a spicchi (10×4 celle) a sinistra, dentro il bordo.
             let grow = Gauge::CELLS.rows.min(((inner.h / m.cell_h) as u16).saturating_sub(2)).max(2);
             let grect = CellRect::new(
                 (inner.x / m.cell_w.max(1)) as u16,
@@ -597,33 +655,35 @@ fn draw_mem_card(model: &Model, frame: &mut Frame, rect: CellRect, bg: &mut Vec<
                 grow,
             );
             Gauge::new(permille, TH.level(permille), TH.track)
+                .with_segments(&segs, total)
                 .with_label(&val, TH.pen(TH.text))
                 .draw(t, grect.px(&m));
 
-            // Legenda a destra del gauge: colore + simbolo + valore.
+            // Legenda a destra dell'anello: pallino, categoria, valore.
             let lx = inner.x + (Gauge::CELLS.cols as u32 + 2) * m.cell_w;
-            if inner.right() > lx + 10 * m.cell_w {
+            let max_cells = ((inner.right().saturating_sub(lx)) / m.cell_w.max(1)) as usize;
+            // Label a +2 (max 9 celle: "condivisa"), valore a +12: niente
+            // sovrapposizione con la parola piu' lunga.
+            if max_cells >= 18 {
                 let mut ly = inner.y;
-                t.text(lx, ly, "■", TH.pen(TH.text_accent));
-                t.text(lx + 2 * m.cell_w, ly, "usata", TH.pen(TH.text));
-                t.text(lx + 8 * m.cell_w, ly, &used_s, TH.pen(TH.dim));
-                ly += m.cell_h;
-                t.text(lx, ly, "■", TH.pen(TH.dim));
-                t.text(lx + 2 * m.cell_w, ly, "libera", TH.pen(TH.text));
-                t.text(lx + 9 * m.cell_w, ly, &free_s, TH.pen(TH.dim));
-                ly += m.cell_h;
-                t.text(lx + 2 * m.cell_w, ly, "su", TH.pen(TH.dim));
-                t.text(lx + 5 * m.cell_w, ly, &total_s, TH.pen(TH.text_accent2));
+                for (label, frames, col) in legend {
+                    t.text(lx, ly, "■", TH.pen(col));
+                    t.text(lx + 2 * m.cell_w, ly, label, TH.pen(TH.text));
+                    t.text(lx + 12 * m.cell_w, ly, &mem_row_str(frames), TH.pen(TH.dim));
+                    ly += m.cell_h;
+                }
             }
 
-            // Unica barra segmentata usata/libera, penultima riga interna.
+            // Unica barra segmentata, ultima riga interna: gli stessi spicchi.
             let meter_y =
                 inner.y + inner.h.saturating_sub(m.cell_h) + (m.cell_h.saturating_sub(8)) / 2;
-            let segs = [
-                Segment::new(used, TH.level(permille)),
-                Segment::new(total.saturating_sub(used), TH.track),
+            let bars = [
+                Segment::new(private, TH.accent),
+                Segment::new(shared, TH.accent2),
+                Segment::new(kernel, TH.accent3),
+                Segment::new(free, TH.track),
             ];
-            Meter::new(&segs, TH.track).with_max(total.max(1)).draw(
+            Meter::new(&bars, TH.track).with_max(total.max(1)).draw(
                 t,
                 PxRect::new(inner.x + 4, meter_y, inner.w.saturating_sub(8), 8),
             );
@@ -681,27 +741,36 @@ fn draw_proc_card(model: &mut Model, frame: &mut Frame, rect: CellRect, bg: &mut
                 model.offset = model.offset.min(n.saturating_sub(visible));
             }
 
-            // Colonne: marcatore, PID, NAME **elastica**, CPU%, meter CPU,
-            // MEM/60s (sparkline per processo), RES.
+            // Colonne: marcatore, PID, NAME **elastica**, CPU% + meter,
+            // MEM/60s (sparkline per processo), RES. Gli avanzamenti sono gli
+            // stessi per intestazione e righe: una sola definizione, o le
+            // etichette scivolano rispetto ai dati (il meter non ha etichetta
+            // propria ed era finito sotto `MEM/60s`).
             let meter_w = if data_w >= 70 { 12 } else { 0 };
             let spark_w = if data_w >= 80 { Sparkline::CELLS.cols as usize } else { 0 };
-            let fixed = 2 + 5 + 6 + meter_w + spark_w + 7 + 5; // campi + separatori
+            let sep = |w: usize| if w > 0 { w + 1 } else { 0 };
+            // 2 = rientro dal bordo, 6 = PID+sep, 7 = CPU%+sep, 1 = sep di
+            // NAME; il resto sono le colonne con larghezza fissa/variabile.
+            let fixed = 2 + 6 + 1 + 7 + sep(meter_w) + sep(spark_w) + RES_W;
             let name_w = data_w.saturating_sub(fixed).max(4);
             let cardp = TH.pen_on(TH.text, TH.card);
             let dim = TH.pen_on(TH.dim, TH.card);
-            let hdr: [(&str, usize); 5] = [
+            let hdr: [(&str, usize); 6] = [
                 ("PID", 5),
                 ("NAME", name_w),
                 ("CPU%", 6),
+                ("", meter_w), // il meter e' la barra della CPU: nessuna etichetta
                 ("MEM/60s", spark_w),
-                ("RES", 5),
+                ("RES", RES_W),
             ];
             let mut c = cc0 + 2;
             for (name, wd) in hdr {
                 if wd == 0 {
-                    continue;
+                    continue; // colonna assente (larghezza stretta): niente posto
                 }
-                put_field_cells(t.cells_mut(), c, cr0, name, wd, dim);
+                if !name.is_empty() {
+                    put_field_cells(t.cells_mut(), c, cr0, name, wd, dim);
+                }
                 c += wd + 1;
             }
 
@@ -768,11 +837,13 @@ fn draw_proc_card(model: &mut Model, frame: &mut Frame, rect: CellRect, bg: &mut
                             n
                         })
                         .unwrap_or(0);
-                    let sx = cc0 + 2 + c;
+                    // `c` e' gia' una colonna **assoluta** (parte da `cc0 + 2`):
+                    // niente secondo `cc0 + 2`, o la linea finisce sotto RES.
+                    let sx = c;
                     let ex = sx + spark_w;
                     if ex <= cc0 + cw - 1 {
                         Sparkline::new(&samples[..nh], TH.accent)
-                            .with_max(1000)
+                            .with_max(model.res_scale) // scala comune ai processi
                             .draw(
                                 t,
                                 PxRect::new(
@@ -785,8 +856,10 @@ fn draw_proc_card(model: &mut Model, frame: &mut Frame, rect: CellRect, bg: &mut
                     }
                     c += spark_w + 1;
                 }
-                // ── RES: memoria residente (MiB) ──
-                put_field_cells(t.cells_mut(), c, row, &format!("{} MiB", p.res_mib), 5, st);
+                // ── RES: memoria privata del processo (pagine → `312K`/`1.2M`) ──
+                let tok = mem_row_str(p.res_pages as u64);
+                let pad = RES_W.saturating_sub(tok.len());
+                put_field_cells(t.cells_mut(), c + pad, row, &tok, tok.len(), st);
             }
 
             // ── Scrollbar (celle, 1 colonna): track + thumb proporzionale ──
@@ -961,9 +1034,11 @@ fn main_loop() -> ! {
             // Somma dei permille per-processo: deve coincidere col globale
             // (la lista e il totale sono la stessa cosa per costruzione).
             let sumproc: u64 = model.procs.iter().map(|p| p.cpu_permille as u64).sum();
+            // RES: somma per-processo (KiB) e spicchi della card MEM (frame).
+            let res_kib: u64 = model.procs.iter().map(|p| p.res_pages as u64 * 4).sum();
             let _ = civis::print_string(
                 format!(
-                    "[monitor] tick cpu={} sumproc={} maxproc={} mem={} procs={} sel={} sort={} patches={} bytes={} focus={}\n",
+                    "[monitor] tick cpu={} sumproc={} maxproc={} mem={} procs={} sel={} sort={} patches={} bytes={} focus={} res={} priv={} shr={}\n",
                     model.cpu_hist.last().unwrap_or(0),
                     sumproc,
                     maxproc,
@@ -974,6 +1049,9 @@ fn main_loop() -> ! {
                     patches,
                     sent_bytes,
                     model.focus.label(),
+                    res_kib,
+                    model.mem_private,
+                    model.mem_shared,
                 )
                 .as_bytes(),
             );

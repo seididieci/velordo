@@ -141,6 +141,10 @@ MAXPROC="$(printf '%s' "$TICK_LINE" | sed 's/.*maxproc=//; s/ .*//' || true)"
 GLOBALCPU="$(printf '%s' "$TICK_LINE" | sed 's/.*tick cpu=//; s/ .*//' || true)"
 SUMPROC="$(printf '%s' "$TICK_LINE" | sed 's/.*sumproc=//; s/ .*//' || true)"
 echo "[mon] cpu globale=${GLOBALCPU:-?} somma per-processo=${SUMPROC:-?} massimo=${MAXPROC:-?}"
+RESKIB="$(printf '%s' "$TICK_LINE" | sed 's/.*res=//; s/ .*//' || true)"
+PRIVF="$(printf '%s' "$TICK_LINE" | sed 's/.*priv=//; s/ .*//' || true)"
+SHRF="$(printf '%s' "$TICK_LINE" | sed 's/.*shr=//; s/ .*//' || true)"
+echo "[mon] memoria: RES per processo=${RESKIB:-?} KiB, privata=${PRIVF:-?} frame, condivisa=${SHRF:-?} frame"
 
 # 3. Pausa: nessun nuovo tick in 3 s.
 send_mon 'sendkey p'
@@ -256,7 +260,35 @@ def gauge_ink(px):
                 n += 1
     return n
 
-print(drawn, moved, core, mem_bar_Y(pa), mem_bar_Y(pb), gauge_ink(pa))
+def ring_segments(px):
+    # L'anello a spicchi della card MEM: due categorie **visibili** bastano a
+    # provare la segmentazione (una categoria puo' essere legittimamente
+    # minuscola: "condivisa" e' 80 KiB e su un giro da 255 MiB non si vede).
+    want = {(0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF)}
+    seen = set()
+    for y in range(oy + CH, min(h, oy + 8 * CH)):
+        for x in range(cpu_x1, min(w, cpu_x1 + 11 * CW)):
+            o = (y * w + x) * 3
+            c = (px[o], px[o + 1], px[o + 2])
+            if c in want:
+                seen.add(c)
+    return len(seen)
+
+def legend_colors(px):
+    # La legenda a 4 righe (pallino + categoria + valore): i **pallini** sono
+    # celle piene del colore dello spicchio, quindi ci sono sempre tutti e
+    # quattro anche quando la fetta e' troppo sottile per l'anello.
+    want = {(0x5B, 0x7C, 0xFF), (0x8B, 0x5C, 0xF6), (0xC4, 0x5C, 0xFF), (0x2A, 0x33, 0x50)}
+    seen = set()
+    for y in range(oy + CH, min(h, oy + 7 * CH)):
+        for x in range(cpu_x1 + 12 * CW, min(w, cpu_x1 + 34 * CW)):
+            o = (y * w + x) * 3
+            c = (px[o], px[o + 1], px[o + 2])
+            if c in want:
+                seen.add(c)
+    return len(seen)
+
+print(drawn, moved, core, mem_bar_Y(pa), mem_bar_Y(pb), gauge_ink(pa), ring_segments(pa), ring_segments(pb), legend_colors(pa))
 PY
 )"
 CARD_DRAWN="$(printf '%s' "$PIXELS" | cut -d' ' -f1)"
@@ -265,9 +297,11 @@ CHART_CORE="$(printf '%s' "$PIXELS" | cut -d' ' -f3)"
 MEM_BAR_Y1="$(printf '%s' "$PIXELS" | cut -d' ' -f4)"
 MEM_BAR_Y2="$(printf '%s' "$PIXELS" | cut -d' ' -f5)"
 GAUGE_INK="$(printf '%s' "$PIXELS" | cut -d' ' -f6)"
+RING_SEGS="$(printf '%s' "$PIXELS" | cut -d' ' -f7)"
+LEGEND_COLS="$(printf '%s' "$PIXELS" | cut -d' ' -f9)"
 echo "[mon] pixel: card dipinta=$CARD_DRAWN, grafico mosso=$CHART_MOVED (corpo=$CHART_CORE) in 3 s"
 echo "[mon] barra MEM: y=$MEM_BAR_Y1 -> $MEM_BAR_Y2 (deve restare fissa)"
-echo "[mon] gauge MEM: $GAUGE_INK px dell'anello"
+echo "[mon] gauge MEM: $GAUGE_INK px, spicchi visibili: $RING_SEGS, legenda: $LEGEND_COLS/4 categorie"
 
 # 5d. **Pixel-perfect layout**: pagina intorno, card opache, cornici intere.
 #     Le coordinate non sono hardcoded: si scansiona il framebuffer per
@@ -421,10 +455,10 @@ echo "[mon] barra MEM: y=$MEM_BAR_Y  gauge MEM: $GAUGE_INK px"
 
 # 5c. **Focus** (contratto ADR-0106: tutto raggiungibile con Tab): la card in
 #     focus cambia e il marker lo dice.
-FOCUS_BEFORE="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*focus=//' || true)"
+FOCUS_BEFORE="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*focus=//; s/ .*//' || true)"
 send_mon 'sendkey tab'
 sleep 2
-FOCUS_AFTER="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*focus=//' || true)"
+FOCUS_AFTER="$(grep -aF '[monitor] tick' "$LOG" | tail -1 | sed 's/.*focus=//; s/ .*//' || true)"
 echo "[mon] focus: ${FOCUS_BEFORE:-?} -> ${FOCUS_AFTER:-?}"
 
 # 6. `q` esce e il prompt torna.
@@ -474,6 +508,10 @@ if [ "${CARD_DRAWN:-0}" -gt 1000 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "la card CPU e' dipinta a pixel ($CARD_DRAWN px non-wallpaper)" "$ok"
 if [ "${CHART_MOVED:-0}" -gt 10 ] 2>/dev/null; then ok=1; else ok=0; fi
 check "il grafico si muove da solo ($CHART_MOVED px cambiati in 3 s, corpo $CHART_CORE)" "$ok"
+if [ "${RESKIB:-0}" -gt 0 ] 2>/dev/null && [ "${PRIVF:-0}" -gt 0 ] 2>/dev/null; then ok=1; else ok=0; fi
+check "RES per processo e privata globale non sono 0 (${RESKIB:-0} KiB, ${PRIVF:-0} frame)" "$ok"
+if [ "${RING_SEGS:-0}" -ge 2 ] 2>/dev/null && [ "${LEGEND_COLS:-0}" = "4" ]; then ok=1; else ok=0; fi
+check "la card MEM e' a spicchi (${RING_SEGS:-0} categorie visibili nell'anello, ${LEGEND_COLS:-0}/4 in legenda)" "$ok"
 if [ "${MEM_BAR_Y:- -1}" != "-1" ]; then ok=1; else ok=0; fi
 check "la barra MEM e' visibile (y=$MEM_BAR_Y; la griglia non scorre)" "$ok"
 if [ "${GAUGE_INK:-0}" -gt 300 ] 2>/dev/null; then ok=1; else ok=0; fi

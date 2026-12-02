@@ -36,6 +36,7 @@ mod t_fs;
 mod t_ipc_sched;
 mod t_lifecycle;
 mod t_mapflap;
+mod t_mem;
 mod t_policy;
 mod t_scroll;
 mod t_sess;
@@ -128,6 +129,7 @@ fn real_main(_sp: u64) -> ! {
     helpers::report(&mut total, &mut ok, "t74 sessioni di terminale (D8c2)", t_sess::t_session_endpoint());
     helpers::report(&mut total, &mut ok, "t75 input dalle sessioni (D8d)", t_input::t_session_input());
     helpers::report(&mut total, &mut ok, "t77 diritti ereditari all'avvio (S3.4a)", t_rights::t_spawn_rights());
+    helpers::report(&mut total, &mut ok, "t78 RES per processo + suddivisione memoria (G1.5)", t_mem::t_process_res());
     // t34 per ULTIMO: i drop sono irrevocabili sul canale di usertests.
     helpers::report(&mut total, &mut ok, "t34 diritti per-canale lato server", t_fs::t_rights());
 

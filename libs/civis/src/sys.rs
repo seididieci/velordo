@@ -315,9 +315,17 @@ pub struct PsEntry {
     pub parent: Option<u32>,
     pub ipc: u8,
     pub ticks: u64,
+    /// Pagine **private** (4 KiB) dell'address space: codice, stack, heap, COW.
+    /// E' la "RES" della tabella del monitor (G1.5, bits 32..64 di `rdx`).
+    /// Fuori: page table, stack kernel, ring/DMA, regioni `shm`.
+    pub res_pages: u32,
 }
 
 impl PsEntry {
+    /// Memoria privata del processo in byte (RES).
+    pub fn res_bytes(&self) -> u64 {
+        self.res_pages as u64 * 4096
+    }
     /// Sospeso via `SYS_SUSPEND` (Fase 44a, job control): `state == 2`.
     pub fn stopped(&self) -> bool {
         self.state == 2
@@ -352,6 +360,7 @@ pub fn ps_info(pid: u32) -> Option<PsEntry> {
         parent: if parent_raw == 0 { None } else { Some(parent_raw - 1) },
         ipc: ((rdx >> 24) & 0xFF) as u8,
         ticks: r10,
+        res_pages: ((rdx >> 32) & 0xFFFF_FFFF) as u32,
     })
 }
 
@@ -460,6 +469,16 @@ pub fn cow_count() -> u64 {
 pub fn meminfo() -> (u64, u64, u64) {
     let (rax, rdi, rsi, _, _) = unsafe { syscall4_out(SYS_MEMINFO, 0, 0, 0, 0) };
     (rax as u64, rdi, rsi)
+}
+
+/// `meminfo` con la **suddivisione** (G1.5): `(libera, totale, usata,
+/// condivisa, privata)` in frame da 4 KiB. "Condivisa" = regioni `shm` vive;
+/// "privata" = frame owned unici di tutti i processi (COW contato una volta).
+/// Il resto di `usata` (page table, kernel heap/stack, immagine, DMA/ring,
+/// riserve) e' lo spicchio "kernel": `usata - privata - condivisa`.
+pub fn meminfo_breakdown() -> (u64, u64, u64, u64, u64) {
+    let (rax, rdi, rsi, rdx, r10) = unsafe { syscall4_out(SYS_MEMINFO, 0, 0, 0, 0) };
+    (rax as u64, rdi, rsi, rdx, r10)
 }
 
 /// Fase 2 (root su volume) — `boot_cmdline()`: command line PVH salvata al

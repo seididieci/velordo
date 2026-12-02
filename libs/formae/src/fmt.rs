@@ -94,6 +94,50 @@ pub fn mem(frames: u64) -> (u64, u64, &'static str) {
     }
 }
 
+/// Memoria di **una riga** (RES per processo) in forma compatta: `312K`,
+/// `1.2M`, `128M`, `1.1G`. Sotto il MiB si scende ai KiB — un servizio da
+/// 300 KiB non deve leggere "0" (era il difetto del monitor, G1.5) — da 1 a
+/// 10 MiB un decimale, poi l'intero. Scrive in `out` e ritorna i byte scritti
+/// (0 se il buffer e' corto: mai un token troncato).
+pub fn mem_row(pages: u64, out: &mut [u8]) -> usize {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let bytes = pages.saturating_mul(4096);
+    let mut tmp = [0u8; 12];
+    let mut n = 0usize;
+    if bytes < MIB {
+        n += uint(bytes / KIB, &mut tmp[n..]);
+        tmp[n] = b'K';
+        n += 1;
+    } else if bytes < GIB {
+        let mib = bytes / MIB;
+        n += uint(mib, &mut tmp[n..]);
+        if mib < 10 {
+            let tenth = (bytes % MIB) * 10 / MIB;
+            tmp[n] = b'.';
+            n += 1;
+            n += uint(tenth, &mut tmp[n..]);
+        }
+        tmp[n] = b'M';
+        n += 1;
+    } else {
+        let gib = bytes / GIB;
+        let tenth = (bytes % GIB) * 10 / GIB;
+        n += uint(gib, &mut tmp[n..]);
+        tmp[n] = b'.';
+        n += 1;
+        n += uint(tenth, &mut tmp[n..]);
+        tmp[n] = b'G';
+        n += 1;
+    }
+    if out.len() < n {
+        return 0;
+    }
+    out[..n].copy_from_slice(&tmp[..n]);
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +186,30 @@ mod tests {
         // 1.4 GiB circa: 1433 MiB = 14330 decimi / 1024 = 13 decimi.
         let (i, d, u) = mem(256 * 1433);
         assert_eq!((i, d, u), (1, 3, "GiB"));
+    }
+
+    #[test]
+    fn res_di_una_riga_compatta() {
+        // Un servizio da 78 pagine (312 KiB) non deve leggere "0": e' il
+        // difetto che ha fatto nascere il formatter (G1.5).
+        let mut b = [0u8; 8];
+        let n = mem_row(0, &mut b);
+        assert_eq!(s(n, &b), "0K");
+        let n = mem_row(1, &mut b);
+        assert_eq!(s(n, &b), "4K");
+        let n = mem_row(78, &mut b);
+        assert_eq!(s(n, &b), "312K");
+        // 1 MiB => un decimale; 10 MiB in su l'intero.
+        let n = mem_row(300, &mut b); // 1.171875 MiB
+        assert_eq!(s(n, &b), "1.1M");
+        let n = mem_row(2560, &mut b); // 10 MiB
+        assert_eq!(s(n, &b), "10M");
+        let n = mem_row(256 * 128, &mut b); // 128 MiB
+        assert_eq!(s(n, &b), "128M");
+        let n = mem_row(256 * 1024 + 26_215, &mut b); // ~1.1 GiB
+        assert_eq!(s(n, &b), "1.1G");
+        // Buffer corto: zero byte (mai un token troncato).
+        let mut tiny = [0u8; 2];
+        assert_eq!(mem_row(78, &mut tiny), 0);
     }
 }

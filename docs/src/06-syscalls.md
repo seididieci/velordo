@@ -103,7 +103,7 @@ La numerazione e' definita nel dispatch di `syscall_handler` in `kernel/src/sysc
 | 34 | `recv_nonblock()` | IPC async: come `recv` ma coda vuota → -1 subito (Fase 13) |
 | 35 | `kill(pid, code)` | termina un processo user (exit/kill kernel-side) → 0 o -1 (Fase 14, ADR-0010) |
 | 36 | `service_pid(service)` | pid dell'owner del servizio o -1 (supervisione/diagnostica, Fase 14) |
-| 37 | `ps_info(pid)` | snapshot `ps`: 0 + nome in rdi+rsi, packed stato/prio/parent/ipc in rdx, tick in r10; -1 se slot vuoto (Fase 19.1; stato 2=Stopped dalla 44a) |
+| 37 | `ps_info(pid)` | snapshot `ps`: 0 + nome in rdi+rsi, packed stato/prio/parent/ipc nei **bit 0..32** di rdx e **RES in pagine 4 KiB nei bit 32..64** (G1.5), tick in r10; -1 se slot vuoto (Fase 19.1; stato 2=Stopped dalla 44a) |
 | 38 | `spawn_image(img, len, meta, metalen)` | come `spawn` ma il binario e' in memoria del chiamante (servizi da disco, Fase 21); `meta` = `SpawnMeta` 64 B (nome/prio; **ADR-0079 fase 4**: `io_ranges` **ignorate**, le porte vengono dalla trust entry del contenuto; S2.5e: `args_ptr`/`args_len` = blocco packed `[argc:8][envc:8][stringhe NUL]`, stesso formato di exec, zero = argc=0, layout via direct map); **S3.4a**: `rights` = diritti ereditari packed (floor di classe nei bit 0..8, maschera ops nei bit 8..40; `0` = eredita), il kernel applica la monotonia e rifiuta l'elevazione); ritorna il canale di nascita o -1 |
 | 39 | `mmap(hint, len, prot, flags)` | mappa anonima privata nel basso canonico (Fase 28/29): VA subito, frame zero al primo fault; `hint` 0 = scelta kernel, `MMAP_FIXED` = piazza o fallisci; `prot` = `PROT_NONE`/`PROT_READ`/`PROT_READ\|PROT_WRITE` (W solo ed EXEC rifiutati); ritorna la base o -1 |
 | 40 | `munmap(addr, len)` | smappa VMA intere (Fase 28, niente split: parziali = -1 senza stato) → 0 o -1 |
@@ -216,10 +216,10 @@ extern "C" fn syscall_handler() -> i64 {
 | `service_register` | 31 | occupa lo slot del servizio (Fase 12) |
 | `service_lookup` | 32 | risolve il servizio in un canale (Fase 12) |
 | `service_pid` | 36 | pid dell'owner del servizio o -1 (Fase 14, init-restart) |
-| `ps_info` | 37 | snapshot `ps` di un processo: 0 o -1; nome (16 B) in rdi+rsi, `rdx` packed (stato 0/1/2=Stopped in 44a/prio/parent+1/ipc), `r10` tick consumati (Fase 19.1) |
+| `ps_info` | 37 | snapshot `ps` di un processo: 0 o -1; nome (16 B) in rdi+rsi, `rdx` packed (stato 0/1/2=Stopped in 44a/prio/parent+1/ipc) **+ RES nei bit 32..64** (pagine private `USER_OWNED` dell'address space: codice, stack, heap, COW — fuori page table, stack kernel, ring/DMA e regioni `shm`; G1.5), `r10` tick consumati (Fase 19.1) |
 | `kill` | 35 | termina un processo user (Fase 14, ADR-0010) |
 | `suspend`/`resume` | 50/51 | congela/rimette in schedulazione un processo user (Fase 44a, job control, ADR-0035) |
-| `meminfo` | 52 | fermo immagine RAM del PMM (Fase 52, P3): rax=frame liberi, rdi=totali, rsi=usati; mai fallisce, sensore per swap/quota (il kernel non decide mai) |
+| `meminfo` | 52 | fermo immagine RAM del PMM (Fase 52, P3): rax=frame liberi, rdi=totali, rsi=usati, **rdx=frame condivisi delle regioni `shm`**, **r10=frame privati unici** di tutti i processi (G1.5: walk deduplicato, COW di fork contato una volta — il "kernel" e' `usati - privata - condivisa`); mai fallisce, sensore per swap/quota (il kernel non decide mai) |
 | `thread_create` | 54 | thread 1:1 nel gruppo del chiamante (S-T, ADR-0046): entry/stack/fs → tid o -1; mm/canali/fd condivisi, kernel stack + TSS propri |
 | `thread_exit` | 55 | termina solo il thread corrente (solo la morte del leader chiude il gruppo) |
 | `futex_wait` | 56 | dorme se `*addr == expected` fino a WAKE o deadline a tick (0 = mai): 0 svegliato / 1 no / -1 errore |

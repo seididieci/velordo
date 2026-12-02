@@ -5974,6 +5974,64 @@ dall'utente, che nessun controllo copriva.
 che si aggiorna a ogni tick in sessione 0, senza resize; cornice della lista
 processi tornata.
 
+## G1.5 — Memoria per processo (RES) e memoria in quattro categorie (card MEM)
+
+**Da dove nasce.** Il monitor segnava **0 MiB per tutti** nella colonna RES e
+la card MEM diceva "43% usata" senza dire *da chi*: il kernel non esponeva la
+memoria per processo. Richiesta dell'utente: la RES per processo e, nella
+"torta" principale, la suddivisione privata/condivisa/eccetera.
+
+**Le categorie, misurate (non stimate).** `privata` = foglie `USER_OWNED` di
+tutti i processi vivi, **deduplicate** su un bitmap dei frame (un frame COW
+condiviso da un fork e' `owned` in entrambi ma e' **un** frame);
+`condivisa` = frame delle regioni `shm` vive (`SHM_TABLE`); `kernel` = il
+resto di `usata` (page table, kernel heap/stack, immagine, DMA/ring, riserve);
+`libera` = `meminfo.free`. Sommano al totale per costruzione: il conto che
+prima non tornava (43% in card, 0 MiB in tabella) adesso torna — la somma dei
+RES e' **minore** dell'usata perche' page table, kernel, ring/DMA e `shm` non
+sono pagine private, e le prenotazioni `sbrk` non sono pagine materializzate.
+
+**Kernel: un walk, non un bookkeeping.** `count_owned_pages(cr3)` legge le
+page table (lo stesso walk di `teardown_user_space`), `count_owned_pages_unique`
+deduplica; `process_res_pages(pid)` e `private_frames_total()` stanno in
+`ordo::sched` perche' servono lo scheduler. Tutto con **interrupts off**
+attorno a snapshot + walk: il reclaim (`on_tick`) libera le page table di un
+morto, senza guardia si camminerebbe un address space appena liberato. ABI:
+RES nei **bit 32..64 di `rdx`** di `ps_info` (32 bit di pagine = 16 TiB, il
+registro c'era e non serviva una syscall nuova); `meminfo` usa `rdx`
+(condivisa) e `r10` (privata), finora liberi.
+
+**UI.** `Gauge` **esteso** (non un componente nuovo, scelta dell'utente):
+`with_segments(&[(u64, Color)], total)` con confini cumulativi (somma esatta
+del giro), il caso senza segmenti resta identico (demo `gtui` invariata);
+fallback a celle con `textual::meter_segments`. Card MEM: anello a 4 spicchi
+(blu/viola/magenta/track), legenda a 4 righe (`privata`, `condivisa`,
+`kernel`, `libera`) e barra **impilata** con gli stessi colori. Tabella: RES
+con formato compatto `312K`/`1.2M`/`128M` (`formae::fmt::mem_row`) — sotto il
+MiB si scende ai KiB, o un servizio da 300 KiB tornerebbe a leggere "0" — e
+sparkline `MEM/60s` con la RES vera e fondo scala automatico (mostra la
+crescita; le righe non sono confrontabili, per quello c'e' la torta).
+
+**Due difetti di allineamento (trovati dall'utente sullo screenshot).** La
+tabella ha **quattro** campi dopo NAME (CPU%, meter, sparkline, RES) ma
+l'intestazione aveva **tre** etichette: il meter finiva sotto `MEM/60s`. E la
+sparkline era spostata di `cc0 + 2` celle (`sx = cc0 + 2 + c` con `c` gia'
+assoluto): finiva sotto `RES`, a toccare il valore. Ora l'intestazione ha una
+voce **vuota** per il meter (avanza solo se la colonna esiste, cosi' le
+larghezze strette non lasciano buchi), `sx = c`, e `fixed` si calcola dagli
+stessi avanzamenti (la NAME elastica chiude esatta). Il campione del test e'
+per **riga**: il primo giro di `t78` misurava la crescita in usertests, dove
+l'allocatore riusa memoria gia' materializzata (`59 -> 59`): la crescita ora
+si misura su un figlio nuovo (`hogheap`).
+
+**Verifica**: unit host **298** (+3 `segment_end` per il `Gauge` a spicchi,
++1 `mem_row`), gate `usertests` **73/73** con il nuovo `t78` (RES del processo
+> 0 e `hogheap 7 -> 264 pagine` toccando 1 MiB, `privata + condivisa <= usata`,
+`totale = usata + libera`, la privata globale segue), `run-monitor-tests.sh`
+**24/24** a 127×36 e `GPU_GEOM=1700x1364` (nuovi check: `res=`/`priv=` nel
+marker e le categorie dell'anello/legenda), `run-tui-tests.sh` PASS,
+gate PASS.
+
 **Verifica**: unit host **294** (+`toppa_sostituzione_multi_riga_non_sfora_il_tetto`
 in littera, +`segment_bytes_at_troppa_della_riga` in term::grid; il primo
 fallisce se si torna a sottrarre una sola riga: provato A/B),

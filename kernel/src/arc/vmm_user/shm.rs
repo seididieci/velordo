@@ -164,6 +164,20 @@ pub fn shm_destroy(id: u32, owner: u64) -> bool {
     true
 }
 
+/// Frame fisici occupati dalle regioni `shm` **vive** (spicchio "condivisa"
+/// della card MEM). Somma dei `frames` degli slot con `phys != 0`: sono frame
+/// contigui, mai mappati `owned`, quindi non entrano nel conteggio privato.
+pub fn shm_frames_total() -> u64 {
+    let mut n = 0u64;
+    for i in 0..SHM_MAX {
+        let e = unsafe { *core::ptr::addr_of!(SHM_TABLE[i]) };
+        if e.phys != 0 {
+            n += e.frames;
+        }
+    }
+    n
+}
+
 /// Teardown: rilascia i riferimenti owner delle regioni del processo `pid`
 /// (chi crea e muore non lascia frame orfani). Le mappature di altri processi
 /// restano valide finche' non le smappano.

@@ -180,7 +180,7 @@ velordo/
 
 ## Stato corrente
 
-Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + `[posixtests] PASS 4/4` + `[identistest] PASS 12/12` + `[usertests] PASS 72/72` + `[threadtest] PASS 12/12` + `[shell-native] PASS 33/33` (la shell nativa gira nella **stessa** QEMU del gate: login via `sendkey` e `--attach-pid`, `scripts/test-shell-native.py`), zero FAIL/PANIC/FAULT; il gate stampa `[gate] PASS/FAIL` ed **esce != 0** (vedi `docs/src/11-testing.md`). Le fasi POSIX restano storiche dal login nativo (ADR-0062). La suite FAT32 e' **fuori dal gate** (ADR-0059): `scripts/run-fat-tests.sh`.
+Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + `[posixtests] PASS 4/4` + `[identistest] PASS 12/12` + `[usertests] PASS 73/73` + `[threadtest] PASS 12/12` + `[shell-native] PASS 33/33` (la shell nativa gira nella **stessa** QEMU del gate: login via `sendkey` e `--attach-pid`, `scripts/test-shell-native.py`), zero FAIL/PANIC/FAULT; il gate stampa `[gate] PASS/FAIL` ed **esce != 0** (vedi `docs/src/11-testing.md`). Le fasi POSIX restano storiche dal login nativo (ADR-0062). La suite FAT32 e' **fuori dal gate** (ADR-0059): `scripts/run-fat-tests.sh`.
 
 - **Video (D3, ADR-0060)**: tre ruoli — `gpu` = **driver** (virtio-gpu:
   BAR/MSI-X/risorsa 2D/scanout; pubblica `/dev/display`), `console` =
@@ -654,8 +654,16 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
   ad area violetta `accent2` + linea `accent`, griglia orizzontale e verticale
   a 8 divisioni, bordo tratteggiato), card MEM (gauge + legenda + **una** barra
   segmentata), tabella PROC con **meter a blocchi per riga**
-  (`textual::progress`), **sparkline MEM/60s per processo** e selezione
-  `select` + `▶`; la demo `gtui` usa gli stessi componenti. **Layout**: riga 0
+  (`textual::progress`), **sparkline MEM/60s per processo** (RES vera, fondo
+  scala automatico), **RES per processo** in forma compatta
+  (`formae::fmt::mem_row`: `312K`/`1.2M`/`128M` — sotto il MiB **non** si legge
+  "0") e selezione
+  `select` + `▶`; la demo `gtui` usa gli stessi componenti. **Memoria
+  (G1.5)**: la card MEM ha l'anello (`Gauge::with_segments`, confini
+  cumulativi) in **quattro spicchi** — privata `accent`, condivisa `accent2`,
+  kernel `accent3`, libera `track` — con legenda a 4 righe e barra impilata
+  con gli stessi colori; `ps_info` porta la RES nei **bit 32..64 di `rdx`**,
+  `meminfo` usa `rdx` (condivisa) e `r10` (privata unica). **Layout**: riga 0
   header, **righe 1..9** le due card, **riga 10 in giu'** la tabella (niente
   righe vuote: il margine lo danno i bordi grafici). **Card = `card_frame`** (`formae::widget`):
   bordo **grafico** a pixel **a metà della cella di confine** (bordo sx a
@@ -1238,7 +1246,7 @@ Gate (un solo boot, ADR-0081): `[testfs] PASS 5/5` + `[testsarca] PASS 64/64` + 
 ./scripts/run-qos-tests.sh
 
 # Unit test host dei crate condivisi (FUORI dal gate: millisecondi, no boot)
-./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: palette, chart/sparkline/meter/gauge/heatstrip/barra, fallback a testo, ADR-0100/0106), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid, term::surface: 283 test
+./scripts/run-unit-tests.sh   # term, musivum (D8a), littera + sess-proto (D8c1), pictura + tabula (toppe e canvas a celle), formae (componenti: palette, chart/sparkline/meter/gauge/heatstrip/barra, fallback a testo, ADR-0100/0106), net (IPv6/NDP/TCP/SIIT/DNS + framing RFC 7858), net-ep, broker-proto, valloc, syscall-numbers, impluvium-tree, blake2s, sig, tls, term::frame, term::grid, term::surface: 298 test
 
 # Test in QEMU (output seriale, esce con Ctrl-C)
 ./run.sh
@@ -1274,7 +1282,7 @@ rg '\[bench\]' /tmp/bench-run1.log /tmp/bench-run2.log /tmp/bench-run3.log
 #   [testsarca] PASS 64/64
 #   [posixtests] PASS 4/4
 #   [identistest] PASS 12/12
-#   [usertests] PASS 72/72
+#   [usertests] PASS 73/73
 #   [threadtest] PASS 12/12
 #   [shell-native] PASS 33/33
 # KVM=1 accelera (-enable-kvm -cpu host, opt-in; senza /dev/kvm resta TCG).

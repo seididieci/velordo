@@ -66,6 +66,64 @@ pub fn process_ps(pid: usize) -> Option<PsSnap> {
     })
 }
 
+/// Pagine **private** (owned) del processo vivo `pid`: la "RES" della tabella
+/// del monitor. Walk read-only delle page table (codice, stack, heap, COW).
+///
+/// Interrupts off attorno a snapshot + walk: il reclaim gira in `on_tick` e
+/// libera le page table di un processo morto — senza la guardia potremmo
+/// camminare un address space appena liberato.
+pub fn process_res_pages(pid: usize) -> u32 {
+    let saved = x86_64::instructions::interrupts::are_enabled();
+    if saved {
+        x86_64::instructions::interrupts::disable();
+    }
+    let mut n = 0;
+    {
+        let guard = SCHED.lock();
+        if let Some(s) = guard.as_ref() {
+            if let Some(p) = s.processes.get(pid) {
+                if p.state != State::Terminated {
+                    n = unsafe { crate::arc::vmm_user::count_owned_pages(p.cr3) };
+                }
+            }
+        }
+    }
+    if saved {
+        x86_64::instructions::interrupts::enable();
+    }
+    n
+}
+
+/// Frame privati **unici** di tutti i processi vivi: lo spicchio "privata"
+/// della card MEM. I frame COW condivisi da un fork sono `owned` in entrambi
+/// i processi ma contano **una volta** (bitmap dei frame visti); i thread
+/// condividono l'address space, quindi il secondo giro non aggiunge nulla.
+pub fn private_frames_total() -> u64 {
+    let total = crate::arc::phys_mem::total_frames() as usize;
+    let mut seen = alloc::vec![0u64; total / 64 + 1];
+    let saved = x86_64::instructions::interrupts::are_enabled();
+    if saved {
+        x86_64::instructions::interrupts::disable();
+    }
+    let mut n = 0u64;
+    {
+        let guard = SCHED.lock();
+        if let Some(s) = guard.as_ref() {
+            for p in s.processes.iter() {
+                if p.state != State::Terminated && p.cr3 != 0 {
+                    n += unsafe {
+                        crate::arc::vmm_user::count_owned_pages_unique(p.cr3, &mut seen)
+                    };
+                }
+            }
+        }
+    }
+    if saved {
+        x86_64::instructions::interrupts::enable();
+    }
+    n
+}
+
 /// Imposta il nome owned del processo (Fase 21, `spawn_image`): il nome arriva
 /// dal chiamante, non dalla tabella statica. No-op su pid invalido.
 pub fn set_owned_name(pid: usize, raw: &[u8]) {

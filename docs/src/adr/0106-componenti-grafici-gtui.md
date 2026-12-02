@@ -201,6 +201,54 @@ girare alla geometria reale (`GPU_GEOM=1700x1364`): le coordinate dei check si
 calcolano dalle celle dichiarate (`[monitor] start CxR`), perche' il layout e'
 **centrato** e i margini dipendono dalla risoluzione.
 
+### 6.2 La memoria in quattro categorie: `Gauge` a spicchi e RES per processo
+
+Il monitor segnava **0 MiB per tutti** i processi: il kernel non esponeva la
+memoria per processo. G1.5 chiude il buco e porta la suddivisione nella card
+MEM, senza inventare numeri.
+
+**`Gauge` esteso, non un componente nuovo.** `with_segments(&[(u64, Color)],
+total)` disegna uno spicchio per segmento sopra il track, con confini
+**cumulativi** (`cum*1000/total`): la somma degli archi e' esattamente il giro
+(niente accumulo di arrotondamenti) e l'ultimo si clampa a 1000. Senza
+segmenti il componente e' quello di sempre (un arco `permille`), quindi la
+demo `gtui` non cambia. Nel fallback a celle gli spicchi diventano un
+`textual::meter_segments` (barra **impilata** con gli stessi colori).
+
+**Le quattro categorie** (frame da 4 KiB, sommano al totale):
+
+| spicchio | colore | definizione |
+|---|---|---|
+| `privata` | `accent` | foglie `USER_OWNED` di tutti i processi vivi, **deduplicate** su un bitmap dei frame: un frame COW condiviso da un fork conta **una volta** |
+| `condivisa` | `accent2` | frame delle regioni `shm` vive (`SHM_TABLE`) |
+| `kernel` | `accent3` | il **resto** di `usata`: page table, kernel heap/stack, immagine kernel, DMA/ring, riserve |
+| `libera` | `track` | `meminfo.free` |
+
+Le celle della tabella mostrano la **RES per processo** (le stesse pagine
+owned, senza deduplica: due fork mostrano entrambi il frame condiviso) con un
+formato compatto (`312K`, `1.2M`, `128M`) — sotto il MiB si scende ai KiB, o
+un servizio da 300 KiB tornerebbe a leggere "0". La sparkline `MEM/60s` usa
+la RES in pagine con fondo scala **automatico**: mostra la crescita, le righe
+non sono confrontabili fra loro (per quello c'e' la torta).
+
+**Perche' la somma dei RES non e' "usata"** (era la perplessita' dell'utente:
+43% in card, 0 MiB in tabella): RES conta solo le pagine **private
+materializzate**. Restano fuori le page table, lo stack kernel, i ring/DMA,
+le riserve (kernel) e le regioni `shm` (condivisa), e le prenotazioni lazy
+(`sbrk` senza fault) non sono pagine. Con la torta il conto torna: `privata +
+condivisa + kernel = usata`, `usata + libera = totale`.
+
+**Kernel: un walk, non un bookkeeping.** `count_owned_pages(cr3)` legge le
+page table (stesso walk di `teardown_user_space`: le entry PML4 condivise col
+kernel non sono del processo); `count_owned_pages_unique(cr3, &mut seen)`
+deduplica per lo spicchio globale. Walk a ogni `ps_info`/`meminfo`: ~µs con
+poche decine di processi, e **interrupts off** attorno a snapshot + walk —
+il reclaim gira in `on_tick` e libera le page table di un morto: senza la
+guardia si camminerebbe un address space appena liberato. ABI: RES nei **bit
+32..64 di `rdx`** di `ps_info` (32 bit di pagine = 16 TiB, nessun registro
+nuovo); `meminfo` usa `rdx` (condivisa) e `r10` (privata unica), finora
+liberi.
+
 ## Consequences
 
 ### Positive

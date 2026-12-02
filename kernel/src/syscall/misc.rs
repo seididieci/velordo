@@ -182,11 +182,20 @@ pub(super) fn sys_text_stats() -> i64 {
 pub(super) fn sys_meminfo() -> i64 {
     let free = crate::arc::phys_mem::free_frames();
     let total = crate::arc::phys_mem::total_frames();
+    // G1.5: la suddivisione della card MEM. `rdx` = frame delle regioni
+    // `shm` (condivisa), `r10` = frame privati unici di tutti i processi.
+    // "Kernel" e' il resto di `used` (page table, kernel heap/stack, immagine,
+    // DMA/ring, riserve): si calcola nel chiamante, cosi' non ci sono due
+    // definizioni di "usato".
+    let shared = crate::arc::vmm_user::shm_frames_total();
+    let private = crate::ordo::sched::private_frames_total();
     unsafe {
         let p = addr_of_mut!(PERCPU);
         (*p).ipc_override = 1;
         (*p).ret_rdi = total;
         (*p).ret_rsi = total.wrapping_sub(free);
+        (*p).ret_rdx = shared;
+        (*p).ret_r10 = private;
     }
     free as i64
 }
@@ -242,7 +251,11 @@ pub(super) fn sys_ps_info(pid: usize) -> i64 {
         crate::ordo::process::IpcState::BlockedOnReply => 2u64,
     };
     let parent = snap.parent.map(|p| p as u64 + 1).unwrap_or(0);
+    // G1.5: le pagine private (RES) stanno nei 32 bit alti di `rdx` (bits
+    // 32..64, finora liberi): 32 bit di pagine = 16 TiB, nessun registro nuovo.
+    let res_pages = crate::ordo::sched::process_res_pages(pid) as u64;
     let packed = state | (snap.prio as u64) << 8 | parent << 16 | ipc << 24;
+    let packed = packed | (res_pages << 32);
     unsafe {
         let p = addr_of_mut!(PERCPU);
         (*p).ipc_override = 1;
