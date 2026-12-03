@@ -5,7 +5,7 @@
 **Accepted** (2026-11-26). Implementata. Gate: `[identistest] PASS 12/12` (era
 11/11: +1 caso), le altre suite invariate, `[shell-native] 33/33`.
 
-Chiude il debito (a) di ADR-0058/ADR-0055 («proteggere il bucket
+Chiude il debito (a) di ADR-0058 («proteggere il bucket
 `identis:config`») e prepara il namespace `sys:*` che servirà al tool di
 configurazione. Dipende da ADR-0077 (bucket protetti), ADR-0078/0079
 (classi/firma), ADR-0094/0095 (identità attestata).

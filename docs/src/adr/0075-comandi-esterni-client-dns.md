@@ -65,8 +65,8 @@ Uso: `dns-resolve <nome> [aaaa]`. Output:
 ### 3. La shell non stampa diagnostici dell'interprete per i comandi
 
 `[ast] skip: parse error ...` compariva **prima** dell'output di ogni comando
-esterno: il fallback al dispatcher e' il comportamento progettato (ADR-0065),
-non un errore. I diagnostici si stampano solo per le righe che sembrano
+esterno: il fallback al dispatcher e' il comportamento progettato
+(proposta interprete Rust-like, mai implementata), non un errore. I diagnostici si stampano solo per le righe che sembrano
 espressioni (`let`/`if`/`while`/`dump`/`type`, `=`, `(`).
 
 ### 4. Il loop di attesa del figlio distingue i tag

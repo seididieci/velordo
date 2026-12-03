@@ -93,7 +93,7 @@ del check di tetto (mai desincronizzare il request ring).
 - Anchor, manifest, policy, binari di sistema e `identis:config` smettono di
   essere scrivibili da un programma qualunque.
 - Chiude in un colpo S3.3(a) (`identis:config` protetto) e la parte
-  "subtree" di ADR-0070.
+  "subtree" (roadmap-proposte).
 - Il guard è **una funzione** (`policy::guard_write`), non una tabella
   sparsa: un solo posto da leggere e testare.
 - Prerequisito di ADR-0078: il materiale di fiducia ha una casa protetta.
@@ -128,7 +128,7 @@ del check di tetto (mai desincronizzare il request ring).
 ## References
 
 - ADR-0026 (threat model, Strato 1+2), ADR-0041 (meccanismo/personalità),
-  ADR-0058 (debiti utenti, S3.3(a)), ADR-0070 (policy subtree `sys:*`),
+  ADR-0058 (debiti utenti, S3.3(a)), roadmap-proposte (policy subtree `sys:*`),
   ADR-0078 (firma dei binari)
 - `userland/cardo/src/policy.rs` (`ceiling_for`, `DEFAULT_UNKNOWN_OPS`)
 - `userland/cardo/src/server.rs` (choke point, `FS_BUF_REG`)

@@ -10,7 +10,7 @@ classe, anti-elevazione, `SpawnMeta.rights`, `peer_info` esteso, `t77`) e
 
 Dipende da ADR-0026 (hardening), ADR-0077 (bucket protetti), ADR-0078 (firma e
 `ImageId`), ADR-0079 (classi nel PCB, porte I/O dal manifest), ADR-0080
-(Custos/policy). Chiude il debito di ADR-0055 §5 («i diritti si ereditano
+(Custos/policy). Chiude il debito dichiarato («i diritti si ereditano
 attraverso `spawn`»), che fino a oggi non era vero.
 
 ## Contesto

@@ -191,7 +191,7 @@ opt-in (suite FAT, confronto prestazionale) e tornerà con le chiavette USB.
   `/fat` vanno migrati (fatto per la suite; i capitoli storici restano
   snapshot).
 - **La suite shell ora fa il login** (root/root) prima di avere la shell:
-  il login è l'entry point nativo (ADR-0055) e non è più un programma
+  il login è l'entry point nativo (ADR-0094) e non è più un programma
   "al posto" della shell ma il suo predecessore.
 
 ### Neutral
@@ -243,10 +243,9 @@ opt-in (suite FAT, confronto prestazionale) e tornerà con le chiavette USB.
 
 - **ADR-0054** (blocchi 64 KiB): il superblock v4 vive nello stesso
   blocco da 64 KiB, la cui geometria non cambia.
-- **ADR-0055** (gestione utenti) e **ADR-0058** (token di sessione):
-  `identis` e `login` passano da `/fat` ad ArcaFS; il bucket
-  `identis:config` è una chiave del namespace del volume root (le sue
-  ACL per utente restano il debito S3.3).
+- **ADR-0094/0096** (identità e credenziali): `identis` e `login` passano
+  da `/fat` ad ArcaFS; il bucket `sys:identis` è una chiave del namespace
+  del volume root (le sue ACL per utente restano il debito S3.3).
 - **ADR-0037** (policy su identità): il tetto per canale resta; qui si
   aggiunge l'identità del *volume* (uuid a 64 bit) accanto a quella del
   *programma* (hash dell'immagine).

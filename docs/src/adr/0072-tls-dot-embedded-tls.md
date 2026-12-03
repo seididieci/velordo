@@ -209,7 +209,7 @@ sicurezza nostro, la parte dove un errore costa di più.
 
 ## References
 
-- ADR-0068 (threat model), ADR-0069 (stack di rete), ADR-0070 (policy
+- ADR-0068 (threat model), ADR-0069 (stack di rete), roadmap-proposte (policy
   subtree), ADR-0071 (SSE2 nello userland).
 - RFC 7858 (DNS over TLS), RFC 8446 (TLS 1.3), RFC 5280 (X.509).
 - `libs/tls/` (N6.2: `transport`/`drbg`/`trust`/`session`),

@@ -75,4 +75,4 @@ stride 4 produce walk verso indirizzi fisici inesistenti.
 
 - [PVH boot protocol](https://xenbits.xen.org/docs/unstable/misc/pvh.html)
 - QEMU `hw/i386/x86.c`: `load_elf_pvh()`
-- ADR-0001 (nightly), ADR-0002 (bootloader crate, ora superseded da questa)
+- ADR-0001 (nightly)

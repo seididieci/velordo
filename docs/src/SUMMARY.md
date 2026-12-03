@@ -24,6 +24,13 @@
 - [Performance](./13-performance.md) — Fasi 23/24/25 (baseline + throughput + cache)
 - [Cronologia di sviluppo](./14-cronologia-fasi.md) — log dettagliato per fase
 
+# Proposte non implementate (roadmap)
+
+> Idee dichiarate che non sono (o non sono più) ADR. Entrano in `ROADMAP.md`
+> sezione "Pianificate" solo quando viene dichiarato scope + vittoria.
+
+- [Proposte non implementate](./roadmap-proposte.md)
+
 # Stato per area
 
 > Stato corrente estratto da `AGENTS.md` (Stadio 0). La colonna "repo" indica
@@ -39,7 +46,6 @@
 # Decisioni Architetturali
 
 - [ADR-0001: Use Rust Nightly](./adr/0001-use-rust-nightly.md)
-- [ADR-0002: Use bootloader crate](./adr/0002-bootloader-crate.md)
 - [ADR-0003: VGA Text Mode](./adr/0003-vga-text-mode.md)
 - [ADR-0004: Boot via PVH con stub custom](./adr/0004-custom-multiboot-boot.md)
 - [ADR-0005: Architettura Microkernel](./adr/0005-microkernel-architecture.md)
@@ -80,7 +86,7 @@
 - [ADR-0040: Pantheon dei nomi + rename a fasi (R0)](./adr/0040-naming-pantheon.md)
 - [ADR-0041: Personalità POSIX separata (civis + flavours/posix, Fase 58)](./adr/0041-civis-flavours-posix.md)
 - [ADR-0042: Namespace POSIX su ArcaFS — dir emergenti + set RAM (56.3)](./adr/0042-arcaposix-emergent-dirs.md)
-- [ADR-0043: Bucket oggetti sys/vela/usr + tree bin, bin/posix, usr/bin (D1)](./adr/0043-object-buckets-sys-drv-usr.md)
+- [ADR-0043: Bucket oggetti sys/vela/tst + tree bin, bin/posix (D1)](./adr/0043-object-buckets-sys-drv-usr.md)
 - [ADR-0044: Quota e subvolumi ArcaFS — budget per bucket + ERR_NOSPC (A3)](./adr/0044-arca-quota-subvolumi.md)
 - [ADR-0045: Self-hosting rustc — survey S0, gap PAL + scala S1…Sn](./adr/0045-selfhosting-s0.md)
 - [ADR-0046: Thread kernel 1:1 + TLS + futex (S-T)](./adr/0046-thread-kernel-futex.md)
@@ -92,22 +98,19 @@
 - [ADR-0052: Epoche transazionali minime in cardo (W4)](./adr/0052-cardo-epoche-minime.md)
 - [ADR-0053: Packing sub-blocco stesso-bucket in ArcaFS (W5)](./adr/0053-packing-subblocco-stesso-bucket.md)
 - [ADR-0054: Blocchi 64 KiB e rimozione cap 16 MiB in ArcaFS (W6)](./adr/0054-blocchi-64kiB-limite-16MiB.md)
-- [ADR-0055: User and Authentication Management (S3.x)](./adr/0055-user-management.md)
 - [ADR-0056: LAPIC minimale e MSI-X per virtio-gpu (L0a/L0b)](./adr/0056-lapic-msix-minimi.md)
 - [ADR-0057: Grant MMIO device e trasporto virtio-gpu (L0b)](./adr/0057-mmio-device-grant-virtio.md)
 - [ADR-0060: Console virtuale — il driver `gpu` e il servizio `console` (D3)](./adr/0060-console-virtuale-driver-display.md)
 - [ADR-0061: Modeset e host-sync — chi comanda la risoluzione del display (D4)](./adr/0061-modeset-host-sync.md)
 - [ADR-0062: Il display di default (terminale pixel) e il login come gate (Fase 59)](./adr/0062-display-default-e-login-gate.md)
 - [ADR-0063: Lo sfondo immagine del terminale (layer 0) (Fase 60)](./adr/0063-sfondo-immagine-terminale.md)
-- [ADR-0058: Creazione utenti, token di sessione e protocollo Identis (Fase 3.1)](./adr/0058-creazione-utenti-token-sessione.md)
+- [ADR-0058: Protocollo Identis — creazione utenti e elenco (Fase 3.1)](./adr/0058-creazione-utenti-token-sessione.md)
 - [ADR-0059: Il FAT esce dal boot e dalla suite — ArcaFS unico filesystem di sistema](./adr/0059-fat-fuori-boot-arcafs-unico.md)
 - [ADR-0064: Bucket `binary` — namespace piatto di eseguibili](./adr/0064-bucket-binari-piatti.md)
-- [ADR-0065: Interprete "Rust-like" per la shell di Velordo](./adr/0065-interprete-rust-like.md)
 - [ADR-0066: Redraw del terminale — danno, rect di trasferimento, sfondo precomposto e scroll (D7)](./adr/0066-redraw-terminale-danno-rect-scroll.md)
 - [ADR-0067: Attese di input in userland — futex, non spin](./adr/0067-attese-input-futex.md)
 - [ADR-0068: Threat model e invarianti dello stack di rete](./adr/0068-threat-model-stack-rete.md)
 - [ADR-0069: Stack di rete nativo — IPv6-first, servizi netdev/net, API a capability](./adr/0069-stack-rete-ipv6-capability.md)
-- [ADR-0070: Policy di subtree per hash in cardo e bucket `sys:*`](./adr/0070-policy-subtree-bucket-sys.md)
 - [ADR-0071: SSE2 nello userland (target separato) e crypto di sistema](./adr/0071-sse2-userland.md)
 - [ADR-0072: TLS per DoT — `embedded-tls` dietro `libs/tls`, fiducia e limiti](./adr/0072-tls-dot-embedded-tls.md)
 - [ADR-0073: Ownership e `destroy` della memoria condivisa](./adr/0073-shm-ownership-destroy.md)

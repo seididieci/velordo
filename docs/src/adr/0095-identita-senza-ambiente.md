@@ -22,7 +22,7 @@ statico. Tre problemi, tutti piccoli ma tutti nella direzione sbagliata:
 2. **Una copia da tenere allineata**: ogni nuovo consumatore (il prompt, il
    DE, la provenienza del consenso) ricopia il nome, e ogni cambio futuro
    dell'identità dovrebbe inseguire tutte le copie.
-3. **È l'ultimo pezzo che assomiglia al bearer di ADR-0055**: un valore che
+3. **È l'ultimo pezzo che assomiglia al bearer token**: un valore che
    viaggia per essere creduto.
 
 Il server sa già tutto: la sessione ha l'utente (`SESS_AUTH_SET`) e il kernel

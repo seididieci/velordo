@@ -32,7 +32,7 @@ fino ad allora il device è nel TCB.
 
 1. **Kernel** e altri servizi (integrità, disponibilità).
 2. **Identità di rete** del sistema (indirizzi, MAC, nomi).
-3. **Configurazione** (`sys:net`, `sys:identis`, ADR-0070).
+3. **Configurazione** (`sys:net`, `sys:identis`, roadmap-proposte).
 4. **Credenziali** (Identis: hash password, token di sessione).
 5. **Log/audit** (Vestigia).
 6. **Risorse** (memoria, code, CPU): nessun client deve poterle esaurire.
@@ -60,7 +60,7 @@ il device è fidato fino a VT-d; l'host/passt è fidato nei test.
 3. **stack ↔ client**: endpoint a capability. Il client non ha autorità
    implicita; la policy è per binario (hash) e per endpoint.
 4. **stack ↔ config**: `sys:net` in lettura, con policy di subtree lato
-   server (ADR-0070).
+   server (roadmap-proposte).
 
 ### 4. Invarianti (testabili)
 
@@ -160,6 +160,6 @@ packet-in/packet-out; test QEMU con `passt` fuori dal gate; gate invariato.
 
 - ADR-0005 (microkernel), ADR-0008 (IPC per nome), ADR-0025/0041/0048
   (meccanismo/personalità, niente POSIX dentro), ADR-0026/0027 (hardening),
-  ADR-0047 (PAL), ADR-0055/0058 (Identis), ADR-0057 (grant MMIO),
+  ADR-0047 (PAL), ADR-0094/0096 (Identis), ADR-0057 (grant MMIO),
   ADR-0060 (console), ADR-0064 (bucket binari).
-- ADR-0069 (architettura dello stack), ADR-0070 (policy subtree/bucket).
+- ADR-0069 (architettura dello stack), roadmap-proposte (policy subtree/bucket).

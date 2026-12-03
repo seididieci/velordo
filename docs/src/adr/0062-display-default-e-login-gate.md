@@ -3,8 +3,8 @@
 ## Status
 
 Accepted. Implementata (Fase 59, 22 ottobre 2026). Dipende da ADR-0060
-(console virtuale), ADR-0061 (modeset e host-sync), ADR-0055/0058
-(gestione utenti).
+(console virtuale), ADR-0061 (modeset e host-sync), ADR-0094/0096
+(identità e credenziali).
 
 ## Context
 
@@ -170,5 +170,5 @@ quella mostrata.
   `userland/rector/src/main.rs` (`OnDeath::LoginGate`, `restart_login`),
   `kernel/src/serial.rs` (`send_raw` sul percorso raw),
   `kernel/src/syscall/service.rs` + `syscall-numbers` (`Service::Login`).
-- ADR-0055/0058 (gestione utenti, token di sessione), ADR-0060/0061
+- ADR-0094/0096 (identità e credenziali), ADR-0060/0061
   (console virtuale, modeset), ADR-0025 (il kernel resta neutro).

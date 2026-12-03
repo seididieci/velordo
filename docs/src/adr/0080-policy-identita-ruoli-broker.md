@@ -232,7 +232,7 @@ diniego tipizzato (ora sì: 31 check, incluso il negativo).
 
 ## References
 
-- ADR-0055/0058 (utenti, token, S3.3), ADR-0069 (endpoint di rete),
+- ADR-0094/0096 (identità e credenziali, S3.3), ADR-0069 (endpoint di rete),
   ADR-0077/0078/0079
 - `userland/custos/src/main.rs`, `libs/custos-proto` (fase 5)
 - `userland/net/src/main.rs` (`can_bind` + cache, `query_custos`, gate di

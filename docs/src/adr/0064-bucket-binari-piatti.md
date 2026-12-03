@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (supera la parte `usr` di [ADR-0043](0043-object-buckets-sys-drv-usr.md))
+Accepted
 
 ## Context
 
@@ -114,8 +114,7 @@ Decisioni collegate:
 
 ## References
 
-- [ADR-0043](0043-object-buckets-sys-drv-usr.md) — bucket `sys`/`vela`/`usr`
-  (la parte `usr` e' superata da questo ADR)
+- [ADR-0043](0043-object-buckets-sys-drv-usr.md) — bucket `sys`/`vela`/`tst`
 - [ADR-0037](0037-policy-identity-sandbox.md) — policy per hash e mask ops
 - [ADR-0026](0026-threat-model-hardening.md) — threat model e hardening
 - `userland/cardo/src/server.rs` — `bucket_types`, `BIN_LIST`, dispatch

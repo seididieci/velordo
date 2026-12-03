@@ -7,9 +7,10 @@
 `usertests` 72/72, `threadtest` 12/12) + shell nativa 33/33, zero
 FAIL/PANIC/FAULT.
 
-Sostituisce il meccanismo dei **token di sessione** introdotto da ADR-0055 §5
-(«token bearer in `VELORDO_SESSION`») e spostato nel server da D8f (ADR-0092).
-Chiude il debito dichiarato in ADR-0055 §5 e ADR-0056: il token era un
+Sostituisce il meccanismo dei token di sessione bearer (in `VELORDO_SESSION`,
+mai implementato) spostato nel server da D8f (ADR-0092): il token era un
+valore che viaggia, quindi copiabile, leggibile dall'ambiente e senza scadenza
+utile in una sessione locale.
 **valore che viaggia**, quindi copiabile, leggibile dall'ambiente e senza
 scadenza utile in una sessione locale. Dipende da ADR-0078 (ImageId), ADR-0079
 (classi nel PCB), ADR-0080 (Custos/policy), ADR-0089/0090/0091 (sessioni,

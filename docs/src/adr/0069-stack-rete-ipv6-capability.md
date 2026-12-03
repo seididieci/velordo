@@ -11,9 +11,9 @@ upstream plain UDP). **N6.1 implementata** (TCP reale: client + listener,
 macchina a stati in `libs/net`, `EV_ACCEPT`). N6.2–N8 restano la traiettoria:
 N6.2.0 = SSE2 nello userland (ADR-0071, prerequisito), N6.2 = `libs/tls`
 adattatore sopra `embedded-tls` 0.19 (ADR-0072), N6.3 = DoT dentro `dns`.
-Dipende da ADR-0068 (threat model/invarianti) e ADR-0070 (config `sys:*`,
-non ancora implementata: N1 usa una config compilata; `sys:net.conf` per N2
-è seedato a build-time con fail-closed).
+Dipende da ADR-0068 (threat model/invarianti). La config `sys:*` è in piano
+(roadmap-proposte): N1 usa una config compilata; `sys:net.conf` per N2 è
+seedato a build-time con fail-closed).
 
 ## Context
 
@@ -31,7 +31,7 @@ Decisioni prese in fase di analisi:
 - **API a capability**, non socket: il client chiede un endpoint con vincoli;
   la policy è per binario.
 - **virtio-net** prima, hardware reale dopo; **1 RX + 1 TX**, niente offload.
-- **Config** in `sys:net` (ADR-0070), letta read-only; fallback compilato per
+- **Config** in `sys:net` (roadmap-proposte), letta read-only; fallback compilato per
   i test.
 - **Test IPv6** con `-netdev passt` (QEMU 10.2.2, passt installato, host con
   IPv6 globale), fuori dal gate.
@@ -75,7 +75,7 @@ non conosce POSIX.
     (finestra UC, non-owned).
   - **MSI-X**: un vettore per la NIC (es. `MSI_VECTOR_NET = 0x51`), routing
     IRQ→driver come per la GPU.
-- Il driver non fa I/O FS; il servizio legge `sys:net` (ADR-0070).
+- Il driver non fa I/O FS; il servizio legge `sys:net` (roadmap-proposte).
 
 ### 4. Driver virtio-net
 
@@ -102,7 +102,7 @@ non conosce POSIX.
 
 ### 6. Configurazione
 
-- `sys:net` (ADR-0070): indirizzo/prefix, gateway, MTU, policy ping/RA,
+- `sys:net` (roadmap-proposte): indirizzo/prefix, gateway, MTU, policy ping/RA,
   upstream DNS (per il resolver). Letto **read-only** all'avvio; config
   invalida → fail-closed (niente rete).
 - Fallback compilato per i test (config statica) se il bucket non c'è.
@@ -168,7 +168,7 @@ non conosce POSIX.
   reply, NS→NA).
 - **Servizio `userland/net`**: `NET_ATTACH` → shm map, poll del driver ogni
   tick, drena il ring RX, core, ring TX. Config compilata (RA accept, ping
-  di prova verso il router); `sys:net` (ADR-0070) è il passo successivo.
+  di prova verso il router); `sys:net` (roadmap-proposte) è il passo successivo.
 - **Test**: `scripts/run-net-tests.sh` (fuori dal gate, dipende da `passt`):
   boot con `-netdev passt` + virtio-net, SLAAC e ping6. Risultato reale:
   indirizzo `2a01:e11:2430:7af0:...`, RA da `fe80::3a07:16ff:fe2c:71ea`,
@@ -431,7 +431,7 @@ risponde RST — il probe si salta se non si dichiara `NET_TCP_PEER`.
 
 ## Riferimenti
 
-- ADR-0068 (threat model/invarianti), ADR-0070 (policy subtree/bucket).
+- ADR-0068 (threat model/invarianti), roadmap-proposte (policy subtree/bucket).
 - ADR-0005 (microkernel), ADR-0008 (IPC per nome), ADR-0025/0041/0048
   (meccanismo/personalità), ADR-0057 (grant MMIO), ADR-0060 (console),
   ADR-0064 (bucket binari).

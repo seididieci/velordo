@@ -160,8 +160,9 @@ IPC (per questo è reply-only). E1 (**fatta**, ADR-0083):
   per-processo) e resta un timer con un campanello — il modello a eventi è
   più semplice e già disponibile.
 - **`async`/`await` nel linguaggio della shell**: fuori scope. Il REPL non ha
-  nemmeno funzioni utente (ADR-0065): `read_key()` bloccante è il passo
-  naturale, `await` negli script è un progetto di linguaggio a sé.
+  nemmeno funzioni utente (interprete Rust-like, mai implementato): `read_key()`
+  bloccante è il passo naturale, `await` negli script è un progetto di
+  linguaggio a sé.
 
 ## References
 
